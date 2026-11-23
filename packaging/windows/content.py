@@ -60,8 +60,8 @@ def verify_install_ui(tables):
     row = controls.get(('OinkExitDlg', 'LaunchChoice'))
     if not row or row[2] != 'CheckBox' or row[8:10] != ['OinkLaunch', 'Launch Oink'] or properties.get('OinkLaunch') != '1':
         raise RuntimeError('MSI launch choice must default checked')
-    if ['OinkExitDlg', 'LaunchChoice', 'Show', 'UILevel = 5 AND NOT Installed AND NOT REMOVE'] not in tables.get('ControlCondition', []):
-        raise RuntimeError('MSI launch choice must only appear after successful full-UI install/upgrade')
+    if ['OinkExitDlg', 'LaunchChoice', 'Show', 'UILevel = 5 AND NOT Installed AND NOT REMOVE AND NOT WIX_UPGRADE_DETECTED'] not in tables.get('ControlCondition', []):
+        raise RuntimeError('MSI launch choice must only appear after a successful full-UI fresh install')
     if ('OinkExitDlg', 'LoginChoice') in controls:
         raise RuntimeError('MSI login choice must precede the elevated transaction')
     desktop_control = controls.get(('OinkWelcomeDlg', 'DesktopChoice'))
@@ -124,6 +124,25 @@ def verify_install_ui(tables):
         raise RuntimeError('MSI desktop default must be full-UI fresh-install only')
 
     verify_user_session_ui(tables)
+    verify_relaunch(tables)
+
+
+def verify_relaunch(tables):
+    # Issue #36: a standalone MSI reopens Oink where it ran before Setup, with no
+    # Finish click. The commit-only SYSTEM action hands sessions to OinkInput.
+    actions = {row[0]: row for row in tables.get('CustomAction', [])}
+    execute = {row[0]: row for row in tables.get('InstallExecuteSequence', [])}
+    ui = {row[0]: row for row in tables.get('InstallUISequence', [])}
+    if (actions.get('RelaunchUserSessions', [])[1:4] != ['3649', 'InstallerCA', 'RelaunchUserSessions'] or
+            execute.get('RelaunchUserSessions', ['', ''])[1] != 'NOT REMOVE' or 'RelaunchUserSessions' in ui or
+            not int(execute['StartServices'][2]) < int(execute['RelaunchUserSessions'][2]) < int(execute['InstallFinalize'][2])):
+        raise RuntimeError('MSI relaunch must be a non-fatal SYSTEM commit action after the new service starts')
+    if (actions.get('NoUpgradeLaunch', [])[1:4] != ['51', 'OinkLaunch', '0'] or
+            ui.get('NoUpgradeLaunch', ['', ''])[1] != 'WIX_UPGRADE_DETECTED' or 'NoUpgradeLaunch' in execute or
+            not int(ui['FindRelatedProducts'][2]) < int(ui['NoUpgradeLaunch'][2]) < int(ui['ExecuteAction'][2])):
+        raise RuntimeError('MSI upgrade must not offer or perform a second Finish launch')
+    if ['OinkExitDlg', 'RestartNote', 'Show', 'UILevel = 5 AND NOT REMOVE AND (Installed OR WIX_UPGRADE_DETECTED)'] not in tables.get('ControlCondition', []):
+        raise RuntimeError('MSI upgrade completion must only notify about the automatic restart')
 
 
 def verify_user_session_ui(tables):
@@ -165,6 +184,21 @@ def verify_start_registration(tables, identity):
         raise RuntimeError('MSI Start menu registration must map real app targets and stable identity to a removable ARP product')
 
 
+def verify_credential_provider_unregister(tables):
+    # Issue #46: removal of the auto unlock provider and vault runs as a deferred
+    # SYSTEM DLL action that logs the service image's failing step, on
+    # standalone uninstall only, after the service stopped and before its files go.
+    actions = {row[0]: row for row in tables.get('CustomAction', [])}
+    execute = {row[0]: row for row in tables.get('InstallExecuteSequence', [])}
+    row = execute.get('UnregisterCredentialProvider')
+    if (actions.get('UnregisterCredentialProvider', [])[1:4] != ['3073', 'InstallerCA', 'UnregisterCredentialProvider'] or
+            not row or row[1] != 'REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE' or
+            not int(execute['StopServices'][2]) < int(row[2]) < int(execute['RemoveFiles'][2]) or
+            any(r[0] == 'UnregisterCredentialProvider' for r in tables.get('InstallUISequence', []))):
+        raise RuntimeError('MSI credential provider removal must be a fatal deferred SYSTEM DLL action on standalone uninstall, '
+                           'after StopServices and before RemoveFiles')
+
+
 def verify_data_cleanup(tables):
     actions = {row[0]: row for row in tables.get('CustomAction', [])}
     execute = {row[0]: row for row in tables.get('InstallExecuteSequence', [])}
@@ -198,12 +232,12 @@ def verify_registration(tables, metadata, identity):
             row[1] for row in tables.get('InstallExecuteSequence', [])
             if row[0] in ('RegisterProduct', 'WriteRegistryValues')):
         raise RuntimeError('MSI registration sequence would overwrite ARP or escape the upgrade transaction')
-    guards = ['InstallInitialize', 'CheckProtectedState', 'StopServices', 'CheckQuiescence',
+    guards = ['InstallInitialize', 'CheckMaintenanceLock', 'StopServices', 'CheckProtectedState', 'CheckQuiescence',
               'DeleteServices', 'RemoveFiles']
     if any(name not in sequence for name in guards) or any(
             sequence[left] >= sequence[right] for left, right in zip(guards, guards[1:])) or any(
             row[1] for row in tables.get('InstallExecuteSequence', [])
-            if row[0] in ('CheckProtectedState', 'CheckQuiescence')):
+            if row[0] in ('CheckMaintenanceLock', 'CheckProtectedState', 'CheckQuiescence')):
         raise RuntimeError('MSI quiescence guards must cover upgrade, uninstall and repair around StopServices')
     cleanup = [row for row in tables.get('CustomAction', []) if row[0] == 'CleanupMaintenance']
     maintenance = [row for row in tables.get('Component', []) if row[0] == 'MaintenanceRoot']
@@ -270,7 +304,7 @@ def verify_msi(manifest, extracted, identity, tables):
     folders = tables.get('CreateFolder', [])
     expected = {
         ('INSTALLFOLDER', 'CreateFolder', 'O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)', ''),
-        ('MAINTENANCEFOLDER', 'CreateFolder', 'O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)', ''),
+        ('MAINTENANCEFOLDER', 'CreateFolder', 'O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;GRGX;;;BU)', ''),
     }
     if (len(permissions) != 2 or {tuple(row[1:]) for row in permissions} != expected or
             len(folders) != 2 or {tuple(row) for row in folders} !=

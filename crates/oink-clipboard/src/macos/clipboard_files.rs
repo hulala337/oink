@@ -227,6 +227,10 @@ impl FileUrls {
         // task is held while waiting. The helper and network run independently.
         let budget =
             content::native_read::remote_read().ok_or_else(|| content::unavailable(Unavailable::ReadFailed))?;
+        // A drag proxy only waits for preparation; reading one URL is a paste.
+        if node.is_some() {
+            budget.clipboard();
+        }
         #[cfg(test)]
         {
             let shared = self.shared.clone();
@@ -448,9 +452,16 @@ mod tests {
                 .unwrap();
         let item = board.pasteboardItems().unwrap().objectAtIndex(0);
         let types = item.types().iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        // The Oink clip marker (crate::dedupe) rides on the first item too.
         assert_eq!(
             types,
-            ["public.file-url", "public.utf8-plain-text", "public.png", "public.tiff"]
+            [
+                "public.file-url",
+                "public.utf8-plain-text",
+                "public.png",
+                "public.tiff",
+                crate::dedupe::MARKER_MAC
+            ]
         );
         assert_eq!(
             item.stringForType(&NSString::from_str("public.utf8-plain-text"))

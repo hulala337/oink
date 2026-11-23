@@ -6,7 +6,7 @@ mod platform;
 pub mod power;
 pub mod wire;
 #[cfg(windows)]
-pub use platform::{backend, client, prelogin, run, update};
+pub use platform::{backend, client, prelogin, run, session, update};
 #[cfg(any(windows, test))]
 mod backend_launch;
 #[cfg(any(windows, test))]
@@ -27,6 +27,8 @@ mod console_policy;
 #[cfg(any(windows, test))]
 mod prelogin_route;
 #[cfg(any(windows, test))]
+mod session_policy;
+#[cfg(any(windows, test))]
 mod supervision;
 
 #[cfg(any(windows, test))]
@@ -34,6 +36,7 @@ mod lease;
 
 mod auto_unlock;
 pub use auto_unlock::{
-    AutoUnlockFailure, AutoUnlockResult, AutoUnlockStatus, auto_unlock_attempt, auto_unlock_disable,
-    auto_unlock_remote_input, auto_unlock_save, auto_unlock_status,
+    AUTO_UNLOCK_SYNC_WINDOW, AutoUnlockFailure, AutoUnlockResult, AutoUnlockStatus, AutoUnlockSync,
+    auto_unlock_attempt, auto_unlock_disable, auto_unlock_remote_input, auto_unlock_save, auto_unlock_status,
+    auto_unlock_sync_attempt,
 };

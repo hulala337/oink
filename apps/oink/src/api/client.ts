@@ -6,7 +6,9 @@ import { createLayoutProfilesApi } from './layoutProfiles';
 export { ApiFailure } from "./transport";
 
 export type AutoUnlockFailure = 'password_incorrect' | 'windows_hello_only' | 'login_ui_not_ready' | 'unknown';
-export type AutoUnlockStatus = { enabled: boolean; failure: AutoUnlockFailure | null; windows_hello_only: boolean };
+/** Why the latest 同步解锁 request was skipped on this device; never a failure. */
+export type AutoUnlockSyncSkip = 'lock_screen' | 'display_wake' | 'password_field' | 'source_locked' | 'local_typing' | 'source_disconnected';
+export type AutoUnlockStatus = { enabled: boolean; failure: AutoUnlockFailure | null; windows_hello_only: boolean; sync_last?: { kind: AutoUnlockSyncSkip; at_ms: number } | null };
 
 export async function call<R>(method: string, params?: Record<string, unknown>): Promise<R> {
   try {
@@ -35,6 +37,7 @@ export const api = {
   connectionQuality: () => call<T.ConnectionQuality>("connection_quality"),
   memberAddresses: (device: string) => call<string[]>('member_addresses', {device}),
   setMemberAddress: (device: string,address: string) => call<null>('set_member_address', {device,address}),
+  moveDeviceOrder: (device: string, placement: import('../devices/reorder').Placement) => call<null>('move_device_order', { device, placement }),
   updateStatus: () => call<import('./update').UpdateStatus>('query_update_status'),
   update: (command: import('./update').UpdateCommand) => call<import('./update').UpdateStatus>('update', { command }),
   lockFocusTo: (device: string) => call<null>('lock_focus_to', { device }),
@@ -120,6 +123,7 @@ export const shell = {
   close: () => transport.shell<void>('shell_close'),
   ready: () => transport.shell<void>('shell_ready', { generation: (window as Window & { __OINK_WINDOW_GENERATION__?: number }).__OINK_WINDOW_GENERATION__ ?? 0 }),
   titlebarCenter: () => transport.shell<number | null>('shell_titlebar_center'),
+  startTitleDrag: () => transport.shell<void>('shell_start_title_drag'),
   quit: () => transport.shell<void>('shell_quit'),
   resizePanel: (width: number, height: number) => transport.shell<void>('shell_resize_panel', { width, height }),
   showPanel: () => transport.shell<void>('shell_show_panel'),

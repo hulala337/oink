@@ -26,6 +26,20 @@ static std::wstring root;
 // unlocked. The service stamps receipt with GetTickCount64, so the readiness
 // decision compares one monotonic clock and never trusts wall-clock input.
 static uint64_t recentRemoteSource = 0, recentRemoteAt = 0;
+// Latest sync unlock operation, reported to the agent once its window ends.
+// Process-lifetime only: a sync operation never persists Pending, so a service
+// restart simply forgets an unconsumed one (no secret was handed out).
+enum SyncOutcome : DWORD {
+  SyncNone = 0,
+  SyncPending = 1,
+  SyncSubmitted = 2,
+  SyncSucceeded = 3,
+  SyncFailed = 4,
+  SyncExpired = 5
+};
+static uint64_t syncId = 0;
+static SyncOutcome syncOutcome = SyncNone;
+static bool syncPrepared = false;
 static constexpr wchar_t OnlySystem[] = L"O:SYG:SYD:P(A;OICI;FA;;;SY)";
 struct Descriptor {
   PSECURITY_DESCRIPTOR p = nullptr;
@@ -185,21 +199,36 @@ static bool persistFailure(const Config &c, FailureKind kind) {
   return writePrivate(file(c, L".failure"), reinterpret_cast<BYTE *>(&value),
                       sizeof(value));
 }
-static bool windowsHelloOnly() {
+// Settings > Accounts > Sign-in options > "For improved security, only allow
+// Windows Hello sign-in for Microsoft accounts on this device" (Windows 10 2004
+// "Require Windows Hello sign-in for Microsoft accounts"). Microsoft does not
+// document where the toggle is stored; the Settings app keeps it in this HKLM
+// DWORD (64-bit view): 2 when on, 0 when off (a test machine reads 0 with the
+// toggle off). Read-only here: Oink never changes it. Raw string: in a plain
+// literal "\M" etc. are unknown escapes (C4129) and the path loses its
+// separators.
+static constexpr wchar_t PasswordLessDeviceKey[] =
+    LR"(SOFTWARE\Microsoft\Windows NT\CurrentVersion\PasswordLess\Device)";
+static constexpr wchar_t PasswordLessDeviceValue[] =
+    L"DevicePasswordLessBuildVersion";
+// Reads the toggle below hive (HKEY_LOCAL_MACHINE in production). A missing
+// key or value, or a value that is not a DWORD, means the toggle was never on.
+extern "C" bool oink_unlock_hello_only_under(HKEY hive) {
   HKEY key = nullptr;
-  if (RegOpenKeyExW(
-          HKEY_LOCAL_MACHINE,
-          L"SOFTWARE\Microsoft\Windows NT\CurrentVersion\PasswordLess\Device",
-          0, KEY_READ | KEY_WOW64_64KEY, &key) != ERROR_SUCCESS)
+  if (RegOpenKeyExW(hive, PasswordLessDeviceKey, 0, KEY_READ | KEY_WOW64_64KEY,
+                    &key) != ERROR_SUCCESS)
     return false;
   DWORD type = 0, value = 0, size = sizeof(value);
-  const bool enabled = RegQueryValueExW(key, L"DevicePasswordLessBuildVersion",
-                                         nullptr, &type,
-                                         reinterpret_cast<BYTE *>(&value),
-                                         &size) == ERROR_SUCCESS &&
-                       type == REG_DWORD && size == sizeof(value) && value > 0;
+  const bool enabled =
+      RegQueryValueExW(key, PasswordLessDeviceValue, nullptr, &type,
+                       reinterpret_cast<BYTE *>(&value),
+                       &size) == ERROR_SUCCESS &&
+      type == REG_DWORD && size == sizeof(value) && value != 0;
   RegCloseKey(key);
   return enabled;
+}
+static bool windowsHelloOnly() {
+  return oink_unlock_hello_only_under(HKEY_LOCAL_MACHINE);
 }
 static FailureKind outcomeFailure(DWORD status) {
   // ReportResult supplies the NTSTATUS returned by the password package.
@@ -318,10 +347,20 @@ static void handle(Request &q, Reply &r, HANDLE pipe, DWORD id) {
     return;
   auto before = operation.state;
   operation.expire(GetTickCount64());
-  if (before != operation.state) {
+  if (before != operation.state && operation.sync_abandoned()) {
+    // LogonUI never serialized within the sync window: the LockApp curtain
+    // was still up (Q3). A skip, not a failure: no latch, no saved result.
+    if (syncId == operation.id) {
+      syncOutcome = SyncExpired;
+      syncPrepared = operation.prepared;
+    }
+    operation.reset();
+  } else if (before != operation.state) {
     persistFailure(operationTarget, FailureUnknown);
     remove(file(operationTarget, L".blocked"));
     persistResult(operationTarget, operation.state);
+    if (operation.sync && syncId == operation.id)
+      syncOutcome = SyncFailed;
   }
   Handle cpProcess(cpPeer(pipe, id));
   bool cp = cpProcess.h != nullptr;
@@ -397,6 +436,27 @@ static void handle(Request &q, Reply &r, HANDLE pipe, DWORD id) {
         }
       }
     }
+  } else if (q.op == SyncTrigger && backend && q.id) {
+    // Same preconditions as Trigger. Hello-only devices are rejected without
+    // a latch; the agent already skipped them. No Pending result is persisted:
+    // an unconsumed sync operation is forgotten, never recovered as a failure.
+    const bool retryable = saved == UnlockOperation::Idle ||
+                           saved == UnlockOperation::Succeeded ||
+                           saved == UnlockOperation::Failed ||
+                           saved == UnlockOperation::Expired;
+    if (retryable && !absent(file(c, L".dpapi")) && locked(id) &&
+        !windowsHelloOnly() &&
+        operation.begin(++sequence, id, GetTickCount64(), signed_in, q.id,
+                        true)) {
+      if (saved == UnlockOperation::Failed || saved == UnlockOperation::Expired)
+        remove(file(c, L".blocked"));
+      operationTarget = c;
+      syncId = operation.id;
+      syncOutcome = SyncPending;
+      syncPrepared = false;
+      r.id = operation.id;
+      r.error = 0;
+    }
   } else if (q.op == RemoteInput && backend && q.id) {
     const uint64_t now = GetTickCount64();
     const uint64_t age = std::min<uint64_t>(q.status, 60000);
@@ -426,11 +486,17 @@ static void handle(Request &q, Reply &r, HANDLE pipe, DWORD id) {
         remove(file(c, L".blocked"));
         persistResult(c, operation.state);
       }
+      if (operation.sync && syncId == operation.id) {
+        syncPrepared = true;
+        syncOutcome = operation.state == UnlockOperation::Submitted
+                          ? SyncSubmitted
+                          : SyncFailed;
+      }
     }
   } else if (q.op == Outcome && cp && q.id == operation.id &&
              id == operation.session &&
              operation.state == UnlockOperation::Submitted) {
-    operation.result(q.id, id, q.status == 0);
+    operation.result(q.id, id, q.status == 0, GetTickCount64());
     if (q.status == 0) {
       if (!persistFailure(operationTarget, FailureNone))
         operation.state = UnlockOperation::Failed;
@@ -443,6 +509,10 @@ static void handle(Request &q, Reply &r, HANDLE pipe, DWORD id) {
     if (operation.state == UnlockOperation::Succeeded &&
         !remove(file(operationTarget, L".blocked")))
       operation.state = UnlockOperation::Failed;
+    if (operation.sync && syncId == operation.id)
+      syncOutcome = operation.state == UnlockOperation::Succeeded
+                        ? SyncSucceeded
+                        : SyncFailed;
     r.error = 0;
   }
   r.present = !absent(file(c, L".dpapi"));
@@ -462,7 +532,11 @@ static void handle(Request &q, Reply &r, HANDLE pipe, DWORD id) {
     r.remote_input_at = operation.remote_input_at;
     r.remote_input_source = operation.remote_input_source;
     r.decision = operation.prepared ? (operation.eligible ? 1 : 2) : 0;
+    r.succeeded_at = operation.succeeded_at;
   }
+  r.now = GetTickCount64();
+  r.sync = syncOutcome | (syncPrepared ? 0x100u : 0u);
+  r.sync_id = syncId;
 }
 // Own each OVERLAPPED until completion, including cancellation. No sleeping
 // polling loop and no FlushFileBuffers waiting on an untrusted client.
@@ -601,6 +675,9 @@ extern "C" DWORD oink_unlock_start(Authenticate auth) {
   operation.reset();
   recentRemoteSource = 0;
   recentRemoteAt = 0;
+  syncId = 0;
+  syncOutcome = SyncNone;
+  syncPrepared = false;
   backendAuth = auth;
   stopping = false;
   worker = CreateThread(nullptr, 0, serve, nullptr, 0, nullptr);
@@ -655,6 +732,15 @@ extern "C" DWORD oink_unlock_client(DWORD op, uint64_t source,
   status[8] = static_cast<DWORD>(r.remote_input_source);
   status[9] = static_cast<DWORD>(r.remote_input_source >> 32);
   status[10] = r.decision;
+  status[11] = r.sync;
+  status[12] = static_cast<DWORD>(r.succeeded_at);
+  status[13] = static_cast<DWORD>(r.succeeded_at >> 32);
+  status[14] = static_cast<DWORD>(r.now);
+  status[15] = static_cast<DWORD>(r.now >> 32);
+  status[16] = static_cast<DWORD>(r.sync_id);
+  status[17] = static_cast<DWORD>(r.sync_id >> 32);
+  status[18] = static_cast<DWORD>(r.id);
+  status[19] = static_cast<DWORD>(r.id >> 32);
   SecureZeroMemory(&q, sizeof(q));
   SecureZeroMemory(&r, sizeof(r));
   return error;
@@ -673,57 +759,142 @@ static LSTATUS setValue(const std::wstring &key, const wchar_t *name,
   }
   return e;
 }
-static bool eraseVault() {
-  PWSTR path = nullptr;
-  if (FAILED(SHGetKnownFolderPath(FOLDERID_ProgramData, 0, nullptr, &path)))
-    return false;
-  auto directory = std::wstring(path) + L"\\OinkAutoUnlock";
-  CoTaskMemFree(path);
-  if (absent(directory))
-    return true;
+static std::wstring providerKey() {
+  return std::wstring(L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Authen"
+                      L"tication\\Credential Providers\\") +
+         ProviderId;
+}
+static std::wstring classKey() {
+  return std::wstring(L"SOFTWARE\\Classes\\CLSID\\") + ProviderId;
+}
+// Uninstall steps, reported with the failing object so the installer log says
+// which one failed (oink_winsvc maps the numbers to text; keep them in sync).
+enum UnregisterStep : DWORD {
+  UnregisterIdentity = 1,
+  UnregisterProgramData = 2,
+  UnregisterVaultOpen = 3,
+  UnregisterVaultUnsafe = 4,
+  UnregisterVaultList = 5,
+  UnregisterVaultEntry = 6,
+  UnregisterVaultFile = 7,
+  UnregisterVaultDirectory = 8,
+  UnregisterProviderKey = 9,
+  UnregisterClassKey = 10,
+};
+struct UnregisterFailure {
+  DWORD *step;
+  wchar_t *object;
+  DWORD capacity;
+  DWORD fail(UnregisterStep s, const std::wstring &what, DWORD error) const {
+    *step = s;
+    if (capacity)
+      wcsncpy_s(object, capacity, what.c_str(), _TRUNCATE);
+    return error ? error : ERROR_GEN_FAILURE;
+  }
+};
+static DWORD eraseVault(const std::wstring &directory,
+                        const UnregisterFailure &out) {
+  DWORD attributes = GetFileAttributesW(directory.c_str());
+  if (attributes == INVALID_FILE_ATTRIBUTES) {
+    DWORD error = GetLastError();
+    if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+      return 0; // Never enabled, or already erased.
+    return out.fail(UnregisterVaultOpen, directory, error);
+  }
   Handle d(CreateFileW(
       directory.c_str(), READ_CONTROL | FILE_READ_ATTRIBUTES,
       FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
       FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
-  if (d.h == INVALID_HANDLE_VALUE || !privateHandle(d.h))
-    return false;
+  if (d.h == INVALID_HANDLE_VALUE)
+    return out.fail(UnregisterVaultOpen, directory, GetLastError());
+  // Same pinned-directory rule as the service: never delete through a link
+  // or from a directory someone other than SYSTEM could have populated.
+  if (!privateHandle(d.h))
+    return out.fail(UnregisterVaultUnsafe, directory, ERROR_ACCESS_DENIED);
   WIN32_FIND_DATAW data{};
   HANDLE search = FindFirstFileW((directory + L"\\*").c_str(), &data);
-  bool ok = true;
-  if (search != INVALID_HANDLE_VALUE) {
-    do {
-      if (!wcscmp(data.cFileName, L".") || !wcscmp(data.cFileName, L".."))
-        continue;
-      if (data.dwFileAttributes &
-          (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) {
-        ok = false;
-        continue;
-      }
-      ok = remove(directory + L"\\" + data.cFileName) && ok;
-    } while (FindNextFileW(search, &data));
-    FindClose(search);
-  }
+  if (search == INVALID_HANDLE_VALUE)
+    return out.fail(UnregisterVaultList, directory, GetLastError());
+  DWORD error = 0;
+  do {
+    if (!wcscmp(data.cFileName, L".") || !wcscmp(data.cFileName, L".."))
+      continue;
+    auto entry = directory + L"\\" + data.cFileName;
+    if (data.dwFileAttributes &
+        (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) {
+      error = out.fail(UnregisterVaultEntry, entry, ERROR_ACCESS_DENIED);
+      break;
+    }
+    if (!remove(entry)) {
+      error = out.fail(UnregisterVaultFile, entry, GetLastError());
+      break;
+    }
+  } while (FindNextFileW(search, &data));
+  if (!error && GetLastError() != ERROR_NO_MORE_FILES)
+    error = out.fail(UnregisterVaultList, directory, GetLastError());
+  FindClose(search);
+  if (error)
+    return error;
   CloseHandle(d.h);
   d.h = nullptr;
-  return ok && RemoveDirectoryW(directory.c_str());
+  if (!RemoveDirectoryW(directory.c_str()))
+    return out.fail(UnregisterVaultDirectory, directory, GetLastError());
+  return 0;
 }
-extern "C" DWORD oink_unlock_register(const wchar_t *dll, bool removeProvider) {
+static DWORD deleteTree(HKEY hive, const std::wstring &key, UnregisterStep step,
+                        const UnregisterFailure &out) {
+  LSTATUS e = RegDeleteTreeW(hive, key.c_str());
+  if (e == ERROR_SUCCESS || e == ERROR_FILE_NOT_FOUND)
+    return 0; // Already unregistered (for example removed by hand) is done.
+  return out.fail(step, key, static_cast<DWORD>(e));
+}
+// Removal below a caller-chosen vault directory and registry root, so tests
+// can exercise it on a scratch tree. Returns 0, or the Win32 error of the
+// first failing step with *step and object naming it.
+extern "C" DWORD oink_unlock_unregister_under(HKEY hive, const wchar_t *vault,
+                                              DWORD *step, wchar_t *object,
+                                              DWORD capacity) {
+  const UnregisterFailure out{step, object, capacity};
+  *step = 0;
+  if (capacity)
+    object[0] = 0;
+  if (DWORD e = eraseVault(vault, out))
+    return e;
+  if (DWORD e = deleteTree(hive, providerKey(), UnregisterProviderKey, out))
+    return e;
+  return deleteTree(hive, classKey(), UnregisterClassKey, out);
+}
+// Uninstall: erase the vault, then remove this provider's registration.
+// No session-0 requirement here, unlike registration: Windows Installer runs
+// the deferred, non-impersonating uninstall action as LocalSystem but in the
+// session of the msiexec client (session 1 for an uninstall started from the
+// desktop; session 0 only for one started from a service or ssh). Requiring
+// session 0 failed every desktop uninstall (issue #46). The caller has
+// authenticated either the service image or this code embedded in the MSI
+// custom-action DLL. Restoring an ACL alone does not authenticate old bytes.
+extern "C" DWORD oink_unlock_unregister(DWORD *step, wchar_t *object,
+                                        DWORD capacity) {
+  const UnregisterFailure out{step, object, capacity};
+  *step = 0;
+  if (capacity)
+    object[0] = 0;
+  if (!system())
+    return out.fail(UnregisterIdentity, L"", ERROR_ACCESS_DENIED);
+  PWSTR programData = nullptr;
+  HRESULT hr =
+      SHGetKnownFolderPath(FOLDERID_ProgramData, 0, nullptr, &programData);
+  if (FAILED(hr))
+    return out.fail(UnregisterProgramData, L"", HRESULT_CODE(hr));
+  auto vault = std::wstring(programData) + L"\\OinkAutoUnlock";
+  CoTaskMemFree(programData);
+  return oink_unlock_unregister_under(HKEY_LOCAL_MACHINE, vault.c_str(), step,
+                                      object, capacity);
+}
+extern "C" DWORD oink_unlock_register(const wchar_t *dll) {
   if (!system() || session() != 0)
     return ERROR_ACCESS_DENIED;
-  auto cp = std::wstring(L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Authen"
-                         L"tication\\Credential Providers\\") +
-            ProviderId;
-  auto cls = std::wstring(L"SOFTWARE\\Classes\\CLSID\\") + ProviderId;
-  if (removeProvider) {
-    if (!eraseVault())
-      return ERROR_ACCESS_DENIED;
-    auto a = RegDeleteTreeW(HKEY_LOCAL_MACHINE, cp.c_str()),
-         b = RegDeleteTreeW(HKEY_LOCAL_MACHINE, cls.c_str());
-    return (a == 0 || a == ERROR_FILE_NOT_FOUND) &&
-                   (b == 0 || b == ERROR_FILE_NOT_FOUND)
-               ? 0
-               : ERROR_ACCESS_DENIED;
-  }
+  auto cp = providerKey();
+  auto cls = classKey();
   DWORD e = setValue(cls + L"\\InprocServer32", nullptr, dll);
   if (!e)
     e = setValue(cls + L"\\InprocServer32", L"ThreadingModel", L"Apartment");

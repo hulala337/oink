@@ -59,7 +59,8 @@ pub struct MicrophonePluginStatus {
     pub step: Option<MicrophonePluginStep>,
     #[serde(default)]
     pub restart_required: bool,
-    /// Last successful operation: Windows reboot lifetime, macOS process lifetime.
+    /// Last successful operation. Windows: only while a restart is owed (the
+    /// volatile restart marker names it), otherwise null. macOS: process lifetime.
     #[serde(default)]
     pub last_operation: Option<Action>,
     pub step_started_at_ms: Option<u64>,
@@ -804,21 +805,6 @@ mod macos {
                 || panic!("ready devices must not incur a fixed wait"),
             )
             .unwrap();
-        }
-        #[test]
-        #[ignore = "read-only native timing; no device mutation or capture"]
-        fn native_device_query_timing() {
-            for _ in 0..5 {
-                let started = Instant::now();
-                let mut status = MicrophonePluginStatus::default();
-                let result = inspect_devices(&mut status);
-                eprintln!(
-                    "native_device_query_ms={} result={:?}",
-                    started.elapsed().as_secs_f64() * 1000.,
-                    result
-                );
-                assert!(result.is_ok());
-            }
         }
         #[test]
         fn installed_identity_migrates_legacy_and_rejects_signature_failures() {

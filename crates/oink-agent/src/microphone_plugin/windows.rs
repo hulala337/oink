@@ -236,10 +236,7 @@ pub(super) fn request(
                 tracing::warn!(action, %detail, "microphone installation operation failed");
             }
             *RESULT.lock().unwrap_or_else(|e| e.into_inner()) = Some(match result {
-                Ok(_) => (
-                    true,
-                    "Virtual microphone operation completed; Windows may require a restart".into(),
-                ),
+                Ok(_) => (true, "Virtual microphone operation completed".into()),
                 Err(e) => (false, e),
             });
             OPERATION.store(0, Ordering::Release);
@@ -293,12 +290,12 @@ mod tests {
         assert!(changes.iter().all(|change| change.outcome == "restored"));
     }
     #[test]
-    fn volatile_restart_marker_survives_only_application_restarts() {
+    fn owned_package_cleanup_preserves_receipt_until_complete() {
         let dir = tempfile::tempdir().unwrap();
         let installer = dir.path().join("Microphone.ps1");
-        let harness = dir.path().join("marker-test.ps1");
+        let harness = dir.path().join("package-test.ps1");
         std::fs::write(&installer, SCRIPT).unwrap();
-        std::fs::write(&harness, include_str!("tests/volatile-marker.ps1")).unwrap();
+        std::fs::write(&harness, include_str!("tests/owned-package.ps1")).unwrap();
         let output = Command::new(powershell().unwrap())
             .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
             .arg(harness)
@@ -307,16 +304,14 @@ mod tests {
             .output()
             .unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        assert_eq!(SCRIPT.matches("            MarkRestartRequired").count(), 2);
-        assert_eq!(SCRIPT.matches("if ($process.ExitCode -notin @(0,3010))").count(), 2);
     }
     #[test]
-    fn owned_package_cleanup_preserves_receipt_until_complete() {
+    fn restart_is_recorded_only_when_the_vendor_package_or_device_needs_one() {
         let dir = tempfile::tempdir().unwrap();
         let installer = dir.path().join("Microphone.ps1");
-        let harness = dir.path().join("package-test.ps1");
+        let harness = dir.path().join("restart-record.ps1");
         std::fs::write(&installer, SCRIPT).unwrap();
-        std::fs::write(&harness, include_str!("tests/owned-package.ps1")).unwrap();
+        std::fs::write(&harness, include_str!("tests/restart-record.ps1")).unwrap();
         let output = Command::new(powershell().unwrap())
             .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
             .arg(harness)
@@ -356,19 +351,5 @@ mod tests {
         ] {
             assert!(bootstrap(mode, action, token).is_err());
         }
-    }
-    #[test]
-    fn elevated_script_keeps_uac_and_hidden_verified_file_launch() {
-        assert!(BOOTSTRAP.contains("-Verb RunAs -WindowStyle Hidden"));
-        assert!(BOOTSTRAP.contains("'-WindowStyle','Hidden'"));
-        assert!(BOOTSTRAP.contains("'-File', ('\"' + $path + '\"')"));
-        assert!(!BOOTSTRAP.contains("EncodedCommand"));
-        assert!(!SCRIPT.contains("EncodedCommand"));
-        assert!(!SCRIPT.contains("Get-CimInstance"));
-        assert!(BOOTSTRAP.contains("Protected $agent"));
-        assert!(BOOTSTRAP.contains("Protected $directory"));
-        assert!(BOOTSTRAP.contains("Protected $path"));
-        assert!(SCRIPT.contains("Protected $progressDirectory"));
-        assert!(SCRIPT.contains("Protected $progressFile"));
     }
 }

@@ -25,6 +25,18 @@
       <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg" />
       <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg" />
       <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" />
+      <!-- Full UI shows the restart prompt in the client: the server only
+           propagates a restart that CheckMicrophoneRestart scheduled, and a
+           client still holding REBOOT=ReallySuppress defers it silently (VM:
+           "The restart was deferred", exit 3010, no prompt). Clear only the
+           client's copy, only on the wizard's Remove ({} sets a property to
+           null). The server inherits the cleared value for this run (VM log),
+           which is safe: full UI always asks before restarting, and only
+           CheckMicrophoneRestart or Windows itself schedules one. A sequence
+           action cannot do this: there is no slot after the wizard dialog.
+           An already elevated client shows RemoveNoShield instead of Remove. -->
+      <Publish Dialog="VerifyReadyDlg" Control="Remove" Property="REBOOT" Value="{}" />
+      <Publish Dialog="VerifyReadyDlg" Control="RemoveNoShield" Property="REBOOT" Value="{}" />
 
       <Dialog Id="OinkWelcomeDlg" Width="370" Height="270" Title="Oink Setup">
         <!-- Include the background in the control chain, as WiX's stock dialogs
@@ -74,7 +86,12 @@
                  Text="Click Finish to close Setup." />
         <Control Id="LaunchChoice" Type="CheckBox" X="135" Y="135" Width="220" Height="18" Hidden="yes"
                  Property="OinkLaunch" CheckBoxValue="1" Text="Launch Oink"
-                 ShowCondition="UILevel = 5 AND NOT Installed AND NOT REMOVE" />
+                 ShowCondition="UILevel = 5 AND NOT Installed AND NOT REMOVE AND NOT WIX_UPGRADE_DETECTED" />
+        <!-- Upgrade/repair: notification only. The new OinkInput already reopens
+             Oink where it was running; nothing here needs a click. -->
+        <Control Id="RestartNote" Type="Text" X="135" Y="115" Width="220" Height="30" Hidden="yes" Transparent="yes"
+                 Text="If Oink was running before Setup, it starts again automatically."
+                 ShowCondition="UILevel = 5 AND NOT REMOVE AND (Installed OR WIX_UPGRADE_DETECTED)" />
         <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
         <Control Id="Finish" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Cancel="yes" Text="Finish">
           <Publish Event="EndDialog" Value="Return" Order="999" />

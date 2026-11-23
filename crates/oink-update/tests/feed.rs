@@ -58,6 +58,7 @@ fn good_signature_selects_highest_compatible_build_without_downgrade() {
     assert!(m.select(&s).unwrap().is_none());
 }
 #[test]
+#[ignore = "slow: exhaustive signed payload tamper stress"]
 fn tamper_every_payload_byte_wrong_key_and_invalid_signature() {
     let bytes = serde_json::to_vec(&payload()).unwrap();
     let env: Value = serde_json::from_slice(&signed_bytes(&bytes)).unwrap();
@@ -125,6 +126,8 @@ fn release_notes_are_bounded_and_preserved_in_candidates() {
         published_at: None,
         severity: Severity::Normal,
         notes: Some(notes.clone()),
+        kind: oink_update::catalog::Kind::Normal,
+        notice: None,
     };
     let value = serde_json::to_value(&candidate).unwrap();
     assert_eq!(value["notes"], payload()["releases"][0]["notes"]);

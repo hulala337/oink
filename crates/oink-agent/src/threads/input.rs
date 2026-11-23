@@ -19,6 +19,14 @@ use oink_protocol::frame::StreamCode;
 use oink_routing::{DndEvent, GameMode, Os, RoutingSettings};
 use std::sync::Arc;
 
+/// What admits a local password transaction into the injection FIFO.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalUnlockAdmission {
+    /// Pointer entry: still the focus holder of this FocusEnter epoch.
+    Focus(u64),
+    /// Sync unlock: focus-independent; the confirmed source must stay attached.
+    Sync(DeviceId),
+}
 /// Ordinary thread (the input module's task) → input thread. Small and of fixed size;
 /// the queue is bounded and `InputThread::send` never blocks.
 #[derive(Debug)]
@@ -77,8 +85,17 @@ pub enum InputCommand {
     RetirePeer(oink_foundation::session::Boot),
     SessionLocked(Option<bool>),
     LocalUnlock {
-        epoch: u64,
+        admission: LocalUnlockAdmission,
         job: crate::auto_unlock::typing::Job,
+    },
+    /// Sync unlock initiator: this device's user just unlocked it.
+    SyncUnlockBroadcast {
+        epoch: u64,
+    },
+    /// Sync unlock target: challenge `source` on its current I0 session.
+    SyncUnlockQuery {
+        source: DeviceId,
+        reply: std::sync::mpsc::SyncSender<crate::auto_unlock::sync::SourceAnswer>,
     },
     UnlockReplyReady {
         peer: DeviceId,
@@ -300,6 +317,11 @@ pub struct InputStatus {
     /// Exact host still holding Left, used to revoke asynchronous URL preparation.
     pub dnd_host_pending: Option<(oink_foundation::content::ClipId, u64)>,
     pub paused: bool,
+    /// This device's own pause (user, remote request, emergency, backlog) as this
+    /// thread applied it. Every pause decision is applied here before it is
+    /// published in the local Facts. Unlike `paused`, it leaves out sleep and
+    /// missing control permission.
+    pub local_paused: bool,
     /// Safety epoch: every local or received emergency invalidates older resumes.
     pub emergency_sequence: u64,
     /// Local triggers only; received C0 emergencies must never become new group events.
@@ -467,6 +489,35 @@ impl InputThread {
     }
     pub fn status(&self) -> Arc<InputStatus> {
         self.shared.status.load()
+    }
+    /// The native step of `apply_pause_request`: the device-control owner applies
+    /// its decision here and waits for the fence before publishing it.
+    #[cfg(test)]
+    pub(crate) fn apply_owner_pause_for_test(&self, paused: bool) {
+        let (reply, result) = std::sync::mpsc::sync_channel(1);
+        self.send(InputCommand::ApplyOwnerPause {
+            paused,
+            expected_emergency_sequence: self.status().emergency_sequence,
+            reply,
+        });
+        result
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .expect("native owner fenced the pause")
+            .expect("native owner accepted the pause");
+    }
+    /// Wait until the native owner has consumed every command sent before this
+    /// one (a pending state batch is queued ahead of any later action).
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fn flush_commands_for_test(&self) {
+        let (reply, result) = std::sync::mpsc::sync_channel(1);
+        self.send(InputCommand::DndWatchdogSnapshotForTest(reply));
+        result
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .expect("native owner consumed its queue");
+    }
+    #[cfg(test)]
+    pub(crate) fn input_safety_for_test(&self) -> oink_input::session_gate::InputSafety {
+        self.backend.input_safety()
     }
     #[cfg(all(test, debug_assertions, target_os = "macos"))]
     pub(crate) fn pending_drag_for_test(&self, id: oink_foundation::content::ClipId, epoch: u64) {

@@ -4,7 +4,6 @@ use super::*;
 use crate::api::{DeviceKey, GroupKey};
 use oink_protocol::v1::{RawValue, dto, schema::WireDto};
 use std::{cell::OnceCell, collections::BTreeMap, sync::Arc};
-use unicode_casefold::UnicodeCaseFold;
 
 #[derive(Clone, Debug)]
 pub struct CardMember {
@@ -20,6 +19,8 @@ pub struct CardMember {
     pub facts: Option<Arc<dto::DeviceFacts>>,
     /// Negotiated logical end-to-end capabilities, never a relay's capabilities.
     pub capabilities: Vec<String>,
+    /// Group-wide device list order; None before the register lists this member.
+    pub order: Option<i64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -71,6 +72,7 @@ impl CardInputs {
                     && a.last_seen_ms == b.last_seen_ms
                     && a.live_boot == b.live_boot
                     && a.capabilities == b.capabilities
+                    && a.order == b.order
                     && match (&a.facts, &b.facts) {
                         (None, None) => true,
                         (Some(a), Some(b)) => {
@@ -144,14 +146,16 @@ impl Projector {
         }
         self.previous_input = Some(input.clone());
         let names: BTreeMap<_, _> = input.members.iter().map(|m| (m.device, m.name.clone())).collect();
+        let order: BTreeMap<_, _> = input.members.iter().map(|m| (m.device, m.order)).collect();
         let mut cards: Vec<_> = input.members.iter().map(|m| self.card(input, m, &names)).collect();
-        cards.sort_by_cached_key(|card| {
+        cards.sort_by_key(|card| {
             let section = match card.section {
                 CardSection::ThisDevice => 0,
                 CardSection::Online => 1,
                 CardSection::Offline => 2,
             };
-            (section, card.name.case_fold().collect::<String>(), card.device)
+            let order = order.get(&card.device).copied().flatten();
+            (section, order.is_none(), order, card.device)
         });
         let mut next = DeviceCardsView {
             schema: 1,
@@ -535,10 +539,13 @@ impl<'a> OwnerContext<'a> {
             dto::PauseReason::RemoteUser => PauseReason::RemoteUser,
             dto::PauseReason::Emergency => PauseReason::Emergency,
             dto::PauseReason::InputBacklog => PauseReason::InputBacklog,
+            dto::PauseReason::RemoteDesktop => PauseReason::RemoteDesktop,
             dto::PauseReason::Unknown(_) => PauseReason::Unknown,
         };
-        let can_resume =
-            self.supports("oink.device-options/1") && self.group.is_some() && self.member.live_boot.is_some();
+        let can_resume = reason != PauseReason::RemoteDesktop
+            && self.supports("oink.device-options/1")
+            && self.group.is_some()
+            && self.member.live_boot.is_some();
         let action = if can_resume {
             self.tokens.pause(
                 OwnerVersion {
@@ -841,8 +848,8 @@ impl<'a> OwnerContext<'a> {
         let observed = self.resources().and_then(|r| r.speaker().ok().flatten());
         let enabled = self.boolean(4);
         let receiver = input.selected_exit == Some(self.member.device);
-        // Missing historical owner records can leave the group route unknown
-        // after reinstall. A current owner's null/withdrawn claim still proves
+        // The group route is unknown until the audio owner publishes its
+        // resolution. A current owner's null/withdrawn claim still proves
         // it is not the exit, so its forwarding preference remains presentable
         // and editable. A missing or true claim cannot establish that role.
         let mode_known = input.exit_baseline
@@ -1005,6 +1012,7 @@ mod tests {
             live_boot: Some([id; 16]),
             facts: None,
             capabilities: vec!["oink.device-options/1".into(), "oink.device-resources/1".into()],
+            order: None,
         }
     }
     fn inputs(members: Vec<CardMember>) -> CardInputs {
@@ -1101,6 +1109,33 @@ mod tests {
         .into_iter()
         .collect();
         Arc::new(dto::DeviceFacts::from_raw(raw).unwrap())
+    }
+    #[test]
+    fn remote_desktop_pause_has_no_resume_token_for_self_or_peer() {
+        for id in [1, 2] {
+            let mut member = row(id, "device", true);
+            let mut facts = (*facts(&member, 0)).clone();
+            facts
+                .edit(|raw| {
+                    raw.insert(
+                        19,
+                        map([
+                            (1, true.write()),
+                            (2, dto::PauseReason::RemoteDesktop.write()),
+                            (3, 2u64.write()),
+                        ]),
+                    );
+                })
+                .unwrap();
+            member.facts = Some(Arc::new(facts));
+            let mut projector = Projector::new().unwrap();
+            let view = projector.update(&inputs(vec![member]), 1).unwrap();
+            let pause = view.cards[0].pause.as_ref().unwrap();
+            assert!(pause.paused);
+            assert_eq!(pause.reason, PauseReason::RemoteDesktop);
+            assert!(!pause.can_resume);
+            assert!(matches!(pause.action, CardAction::Unavailable { .. }));
+        }
     }
     #[test]
     fn unchanged_card_inputs_skip_projection_but_refresh_measurements() {
@@ -1359,21 +1394,37 @@ mod tests {
         assert_eq!(view.cards[1].status.as_ref().unwrap().game.active, Some(true));
     }
     #[test]
-    fn unicode_order_and_offline_rows_do_not_depend_on_latency_or_cached_facts() {
+    fn group_order_sorts_each_section_and_offline_rows_do_not_depend_on_latency_or_cached_facts() {
         let mut offline = row(9, "first", false);
         offline.facts = Some(facts(&offline, 0));
+        offline.order = Some(-5);
+        let ordered = |id, name, order| CardMember {
+            order,
+            ..row(id, name, true)
+        };
         let mut input = inputs(vec![
-            row(3, "Straße", true),
+            ordered(3, "a", Some(0)),
             offline,
-            row(1, "self", true),
-            row(2, "STRASSE", true),
+            ordered(1, "self", Some(7)),
+            ordered(2, "z", Some(0)),
+            ordered(4, "b", None),
+            ordered(5, "c", Some(-1)),
         ]);
         let mut projector = Projector::new().unwrap();
         let view = projector.update(&input, 10).unwrap();
+        // Section first, then order (ties by device id), unlisted members last; names never sort.
         assert_eq!(
             view.cards.iter().map(|c| c.device.0.0[0]).collect::<Vec<_>>(),
-            vec![1, 2, 3, 9]
+            vec![1, 5, 2, 3, 4, 9]
         );
+        input.members[0].order = Some(-2);
+        let moved = projector.update(&input, 10).unwrap();
+        assert_eq!(
+            moved.cards.iter().map(|c| c.device.0.0[0]).collect::<Vec<_>>(),
+            vec![1, 3, 5, 2, 4, 9]
+        );
+        input.members.truncate(4);
+        let view = projector.update(&input, 10).unwrap();
         assert!(view.cards[3].status.is_none() && view.cards[3].pause.is_none());
         assert_eq!(view.cards[3].last_seen_ms, Some(123));
         for reason in [
@@ -1527,7 +1578,7 @@ mod tests {
         assert!(next.cards[0].pause.is_none());
     }
     #[test]
-    fn historical_exit_unknown_preserves_authenticated_non_exit_modes() {
+    fn unpublished_exit_resolution_preserves_authenticated_non_exit_modes() {
         use oink_audio::claims::{Claims, Record, Resolution, Stamp};
         use std::collections::BTreeSet;
 
@@ -1578,7 +1629,7 @@ mod tests {
                 member.facts = Some(Arc::new(dto::DeviceFacts::from_raw(raw).unwrap()));
             }
             // A reinstall has all current owners, but only a relayed witness
-            // for the old identity. It must not guess a route or hide known modes.
+            // for the old identity.
             claims
                 .observe_watermark(
                     dto::AudioExitClaim::from_raw(BTreeMap::from([
@@ -1597,7 +1648,23 @@ mod tests {
                 )
                 .unwrap();
             let ids: BTreeSet<_> = members.iter().map(|m| m.device.0).collect();
-            assert_eq!(claims.resolve(&ids, &ids), Resolution::Unknown);
+            // The witness names the old identity's last selection: an
+            // unavailable exit, or none. It never guesses an available route.
+            let stamp = Stamp {
+                counter: 56,
+                owner: oink_foundation::DeviceId([9; 32]),
+            };
+            let witnessed = if historical_claimed {
+                Resolution::Exit {
+                    stamp,
+                    available: false,
+                }
+            } else {
+                Resolution::None { barrier: Some(stamp) }
+            };
+            assert_eq!(claims.resolve(&ids, &ids), witnessed);
+            // Until the audio owner publishes that resolution, the cards have no
+            // exit baseline; current owners' null/false claims still show modes.
             let input = inputs(members);
             let mut projector = Projector::new().unwrap();
             let view = projector.update(&input, 1).unwrap();
@@ -1629,7 +1696,7 @@ mod tests {
                     TokenOperation::Option { edit: CardOptionEdit::ForwardingEnabled(value) } if value == card.is_self));
                 assert!(matches!(speaker.make_exit_action, CardAction::Invoke { .. }));
             }
-            assert_eq!(claims.resolve(&ids, &ids), Resolution::Unknown);
+            assert_eq!(claims.resolve(&ids, &ids), witnessed);
         }
     }
     #[test]
@@ -1692,7 +1759,7 @@ mod tests {
         }
     }
     #[test]
-    fn local_exit_selection_waits_for_baselines_but_not_historical_resolution() {
+    fn local_exit_selection_waits_for_the_active_group_not_historical_resolution() {
         let mut me = row(1, "self", true);
         let mut peer = row(2, "peer", true);
         for member in [&mut me, &mut peer] {
@@ -1711,19 +1778,19 @@ mod tests {
             before.cards[0].status.as_ref().unwrap().speaker.make_exit_action,
             CardAction::unavailable(CardActionUnavailable::StateUnknown)
         );
-        // Our retained baselines do not establish the remote owner's readiness.
+        // Our local readiness does not establish the remote owner's readiness.
         assert!(matches!(
             before.cards[1].status.as_ref().unwrap().speaker.make_exit_action,
             CardAction::Invoke { .. }
         ));
         // No local owner revision or historical resolution needs to change.
-        // Completing coverage alone must publish a new card and usable token.
+        // Readiness alone must publish a new card and usable token.
         input.local_exit_selection_ready = true;
         let after = projector.update(&input, 2).unwrap();
         assert_eq!(after.revision.0, before.revision.0 + 1);
         assert!(!input.exit_baseline);
         let CardAction::Invoke { token, .. } = &after.cards[0].status.as_ref().unwrap().speaker.make_exit_action else {
-            panic!("complete current baselines permit an explicit takeover")
+            panic!("the active group permits an explicit takeover")
         };
         let binding = projector.tokens().read(token).unwrap();
         assert_eq!(binding.owner.revision, 5);

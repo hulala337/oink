@@ -21,6 +21,9 @@ IDENTITY = {**json.loads((ROOT / 'packaging/identity.json').read_text()), 'versi
 BUILDER_SPEC = importlib.util.spec_from_file_location('windows_packager', ROOT / 'packaging/windows/build.py')
 B = importlib.util.module_from_spec(BUILDER_SPEC)
 BUILDER_SPEC.loader.exec_module(B)
+from identity import encode_build
+BUILD = encode_build('0.1.0', 1)
+MSI_VERSION = B.windows_product_version(BUILD)
 
 
 class MsiContent(unittest.TestCase):
@@ -30,7 +33,7 @@ class MsiContent(unittest.TestCase):
         self.assertEqual(versions, sorted(set(versions)))
         self.assertEqual(B.windows_product_version(1), '0.0.1')
         self.assertEqual(B.windows_product_version(2), '0.0.2')
-        for build in (0, -1, 2147483648, True, '2'):
+        for build in (0, -1, 2147483648, True, '2', 306000):
             with self.assertRaises(ValueError):
                 B.windows_product_version(build)
 
@@ -55,9 +58,9 @@ class MsiContent(unittest.TestCase):
             ET.SubElement(xml, 'File', Name=name, Id=name)
             (extracted / 'File' / name).write_text(json.dumps({
                 'source_tree_sha256': 'a' * 64,
-                'version': '0.1.0', 'build': 1}))
+                'version': '0.1.0', 'build': BUILD}))
         ET.SubElement(xml, 'File', Name='report-manifest.json', Id='report')
-        write_manifest(extracted / 'File/report', 'a' * 64, '0.1.0', 1,
+        write_manifest(extracted / 'File/report', 'a' * 64, '0.1.0', BUILD,
                        [('agent', extracted / 'File/ui'), ('agent', extracted / 'File/agent'),
                         ('ui_rust', extracted / 'File/ui')])
         ET.SubElement(xml, 'ServiceInstall', Name='OinkInput', Account='LocalSystem', Start='auto')
@@ -66,12 +69,12 @@ class MsiContent(unittest.TestCase):
                           Name='Oink - Bulk transfer (TCP)', Description='Oink - Bulk transfer (TCP)')
         acl = {'MsiLockPermissionsEx': [
             ['root-acl', 'INSTALLFOLDER', 'CreateFolder', 'O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)', ''],
-            ['maintenance-acl', 'MAINTENANCEFOLDER', 'CreateFolder', 'O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)', '']],
+            ['maintenance-acl', 'MAINTENANCEFOLDER', 'CreateFolder', 'O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;GRGX;;;BU)', '']],
             'CreateFolder': [['INSTALLFOLDER', 'InstallRoot'], ['MAINTENANCEFOLDER', 'MaintenanceRoot']]}
         arp_key = r'Software\Microsoft\Windows\CurrentVersion\Uninstall\[ProductCode]'
         upgrade = '{' + IDENTITY['windows']['upgrade_code'] + '}'
         acl.update({
-            'Property': [['ProductVersion', '0.0.1']],
+            'Property': [['ProductVersion', MSI_VERSION]],
             'Registry': [['ArpDisplayVersion', '2', arp_key, 'DisplayVersion', '0.1.0', 'InstallRoot']],
             'Component': [['InstallRoot', '', 'INSTALLFOLDER', '260', '', 'InstallRootKey'],
                           ['MaintenanceRoot', '', 'MAINTENANCEFOLDER', '256', '', '']],
@@ -81,10 +84,10 @@ class MsiContent(unittest.TestCase):
                 ('InstallInitialize', 1500), ('RemoveRegistryValues', 2600), ('RegisterProduct', 6100),
                 ('WriteRegistryValues', 6101), ('InstallExecute', 6500),
                 ('RemoveExistingProducts', 6501), ('InstallFinalize', 6600), ('StartServices', 6502),
-                ('CheckProtectedState', 1502), ('StopServices', 1900), ('CheckQuiescence', 1901),
+                ('CheckMaintenanceLock', 1502), ('CheckProtectedState', 1901), ('StopServices', 1900), ('CheckQuiescence', 1902),
                 ('CostFinalize', 1000), ('InstallValidate', 1400), ('SetARPINSTALLLOCATION', 1001), ('DeleteServices', 2000), ('RemoveFiles', 3500)]],
-            'Upgrade': [[upgrade, '', '0.0.1', '', '1', '', 'WIX_UPGRADE_DETECTED'],
-                        [upgrade, '0.0.1', '', '', '2', '', 'WIX_DOWNGRADE_DETECTED']],
+            'Upgrade': [[upgrade, '', MSI_VERSION, '', '1', '', 'WIX_UPGRADE_DETECTED'],
+                        [upgrade, MSI_VERSION, '', '', '2', '', 'WIX_DOWNGRADE_DETECTED']],
         })
         acl['InstallExecuteSequence'].append(['CleanupMaintenance', 'REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE', '6599'])
         acl['InstallExecuteSequence'].append(['CleanupUserData', 'REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE', '6598'])
@@ -119,8 +122,10 @@ class MsiContent(unittest.TestCase):
         acl['Control'] += [['OinkWelcomeDlg', 'LicenseText', 'ScrollableText', '130', '36', '226', '142', '7', '', license_rtf.read_text(), 'DesktopChoice'],
                            ['OinkWelcomeDlg', 'Artwork', 'Bitmap', '0', '0', '370', '234', '1', '', 'WixUI_Bmp_Dialog', 'LicenseText'],
                            ['OinkExitDlg', 'Artwork', 'Bitmap', '0', '0', '370', '234', '1', '', 'WixUI_Bmp_Dialog', 'LaunchChoice']]
-        acl['ControlCondition'] = [['OinkExitDlg', control, 'Show', 'UILevel = 5 AND NOT Installed AND NOT REMOVE']
-                                   for control in ['LaunchChoice']]
+        acl['ControlCondition'] = [['OinkExitDlg', 'LaunchChoice', 'Show',
+                                    'UILevel = 5 AND NOT Installed AND NOT REMOVE AND NOT WIX_UPGRADE_DETECTED'],
+                                   ['OinkExitDlg', 'RestartNote', 'Show',
+                                    'UILevel = 5 AND NOT REMOVE AND (Installed OR WIX_UPGRADE_DETECTED)']]
         acl['ControlEvent'] = [['OinkExitDlg', 'Finish', 'DoAction', 'FinishInstall',
                                'UILevel = 5 AND NOT Installed AND NOT REMOVE AND (OinkLaunch = "1" OR OINK_START_AT_LOGIN = "1")', '1']]
         acl['Control'] += [['OinkFinishWarningDlg', 'Description', 'Text', '20', '49', '330', '58', '3', '',
@@ -153,6 +158,10 @@ class MsiContent(unittest.TestCase):
         acl['CustomAction'].append(['PrepareUserSessions', '1', 'InstallerCA', 'PrepareUserSessions'])
         acl['InstallExecuteSequence'] += [['PrepareUserSessions', 'NOT UPGRADINGPRODUCTCODE', '1399'],
                                           ['CheckInstallPath', '', '1499']]
+        acl['CustomAction'] += [['RelaunchUserSessions', '3649', 'InstallerCA', 'RelaunchUserSessions'],
+                                ['NoUpgradeLaunch', '51', 'OinkLaunch', '0']]
+        acl['InstallExecuteSequence'].append(['RelaunchUserSessions', 'NOT REMOVE', '6505'])
+        acl['InstallUISequence'] += [['FindRelatedProducts', '', '25'], ['NoUpgradeLaunch', 'WIX_UPGRADE_DETECTED', '26']]
         ET.SubElement(xml, 'Launch', Condition='Installed OR WEBVIEW2RUNTIME')
         return xml, extracted, acl
 
@@ -269,6 +278,36 @@ class MsiContent(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 C.verify_user_session_ui(changed)
 
+    def test_standalone_upgrade_relaunches_without_a_finish_click(self):
+        with tempfile.TemporaryDirectory() as temp:
+            _, _, tables = self.fixture(Path(temp))
+            C.verify_install_ui(tables)
+            for table, name, column, value in [
+                    ('CustomAction', 'RelaunchUserSessions', 1, '3137'),   # Deferred: before commit/rollback.
+                    ('CustomAction', 'RelaunchUserSessions', 1, '1601'),   # Impersonated user/elevated token.
+                    ('CustomAction', 'RelaunchUserSessions', 1, '3585'),   # Fatal after commit.
+                    ('InstallExecuteSequence', 'RelaunchUserSessions', 1, ''),
+                    ('InstallExecuteSequence', 'RelaunchUserSessions', 2, '6501'),
+                    ('CustomAction', 'NoUpgradeLaunch', 3, '1'),
+                    ('InstallUISequence', 'NoUpgradeLaunch', 1, ''),
+                    ('InstallUISequence', 'NoUpgradeLaunch', 2, '1301'),
+                    ('ControlCondition', 'OinkExitDlg', 3, 'UILevel = 5 AND NOT REMOVE')]:
+                changed = copy.deepcopy(tables)
+                row = next(row for row in changed[table] if row[0] == name and
+                           (table != 'ControlCondition' or row[1] == 'RestartNote'))
+                row[column] = value
+                with self.subTest(table=table, name=name, value=value), self.assertRaises(RuntimeError):
+                    C.verify_install_ui(changed)
+            changed = copy.deepcopy(tables)
+            next(row for row in changed['ControlCondition'] if row[1] == 'LaunchChoice')[3] = \
+                'UILevel = 5 AND NOT Installed AND NOT REMOVE'
+            with self.assertRaisesRegex(RuntimeError, 'fresh install'):
+                C.verify_install_ui(changed)
+            changed = copy.deepcopy(tables)
+            changed['InstallUISequence'].append(['RelaunchUserSessions', '', '1301'])
+            with self.assertRaisesRegex(RuntimeError, 'commit action'):
+                C.verify_install_ui(changed)
+
     def test_finish_failure_is_a_conditional_child_dialog_before_setup_closes(self):
         with tempfile.TemporaryDirectory() as temp:
             _, _, tables = self.fixture(Path(temp))
@@ -375,9 +414,11 @@ class MsiContent(unittest.TestCase):
             C.verify_msi(manifest, extracted, IDENTITY, tables)
             for action, field, value in [
                     ('StartServices', 2, '5900'), # Old MSI must see the broker stopped.
+                    ('CheckMaintenanceLock', 1, 'NOT Installed'),
+                    ('CheckMaintenanceLock', 2, '1901'),
                     ('CheckProtectedState', 1, 'NOT Installed'),
                     ('CheckQuiescence', 1, 'NOT REMOVE'),
-                    ('CheckProtectedState', 2, '1902'),
+                    ('CheckProtectedState', 2, '1502'),
                     ('CheckQuiescence', 2, '1899')]:
                 with self.subTest(action=action, value=value):
                     changed = copy.deepcopy(tables)
@@ -402,7 +443,7 @@ class MsiContent(unittest.TestCase):
                     ('InstallExecuteSequence', 3, 1, 'NOT Installed'),
                     ('InstallExecuteSequence', 3, 2, '5000'),
                     ('InstallExecuteSequence', 3, 2, '6700'),
-                    ('Upgrade', 0, 2, '0.0.2'),
+                    ('Upgrade', 0, 2, B.windows_product_version(BUILD + 1)),
                     ('Upgrade', 0, 4, '513'),
                     ('Upgrade', 1, 4, '0')]:
                 with self.subTest(table=table, field=field, value=value):
@@ -416,14 +457,19 @@ class MsiContent(unittest.TestCase):
             root = Path(temp)
             xml, extracted, tables = self.fixture(root)
             display = f"{IDENTITY['inhouse_version']}-inhouse.1"
+            build = encode_build(IDENTITY['inhouse_version'], 1)
             for name in ('installed.json', 'oink-build.json'):
                 path = extracted / 'File' / name
                 receipt = json.loads(path.read_text())
-                receipt.update(version=display)
+                receipt.update(version=display, build=build)
                 if name == 'oink-build.json':
                     receipt['source_commit'] = '0123abcd' * 5
                 path.write_text(json.dumps(receipt))
             tables['Registry'][0][4] = display
+            tables['Property'][0][1] = tables['Upgrade'][0][2] = tables['Upgrade'][1][1] = B.windows_product_version(build)
+            write_manifest(extracted / 'File/report', 'a' * 64, display, build,
+                           [('agent', extracted / 'File/ui'), ('agent', extracted / 'File/agent'),
+                            ('ui_rust', extracted / 'File/ui')])
             manifest = root / 'decompiled.wxs'
             ET.ElementTree(xml).write(manifest)
             C.verify_msi(manifest, extracted, IDENTITY, tables)

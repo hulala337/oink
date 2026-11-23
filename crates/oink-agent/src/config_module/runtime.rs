@@ -10,7 +10,7 @@ use oink_network::{
     admission,
     discovery::{Advert, Discovery, DiscoveryConfig, Sighting},
     group_state::State,
-    link::{ConfigEvent, DialFailure, DialMode, Direction, Disconnect, LinkId, LinkPath, PostError},
+    link::{ConfigEvent, DialFailure, DialMode, DialOrigin, Direction, Disconnect, LinkId, LinkPath, PostError},
     pair_journal::Journal,
     pair_merge::Transactions,
     pairing::{self, Sessions},
@@ -148,6 +148,8 @@ struct Dial {
     active: bool,
     last_relayed: bool,
     started: bool,
+    // A manual address makes the next attempt a request, not a background retry.
+    requested: bool,
     // Keep readiness through close(), which removes the session before Lost.
     ready_link: Option<LinkId>,
 }
@@ -186,6 +188,15 @@ impl Dial {
         // The larger-ID delay only applies to the initial round, never to an
         // explicit recovery signal such as Lost, interface change or wake.
         self.started = true;
+    }
+    /// Failures are reset by success, a lost ready link, wake, a network change and
+    /// a changed discovery beacon; only the timed retry after a failure is background.
+    fn origin(&self) -> DialOrigin {
+        if self.failures > 0 && !self.requested {
+            DialOrigin::BackgroundRetry
+        } else {
+            DialOrigin::Initial
+        }
     }
     fn due(&mut self, local: DeviceId, peer: DeviceId, now: Instant) -> bool {
         if self.active {
@@ -256,6 +267,8 @@ pub(super) struct Owner {
     last_state: Instant,
     displays: Vec<DisplayInfo>,
     displays_observed: bool,
+    #[cfg(windows)]
+    pub(super) require_console_displays: bool,
     display_layout_dependency: Option<(GroupId, dto::ConfigVersion)>,
     detached: detached::DetachedScreens,
     discovery: Option<Arc<Discovery>>,
@@ -411,6 +424,7 @@ impl Owner {
             group: anchor.group,
             roster_digest: state.roster().digest().map_err(|e| fail(&e))?,
             pointer_slots: state.pointer_slots().map_err(|e| fail(&e))?,
+            device_order: state.device_order().map_err(|e| fail(&e))?,
             members: state.roster().members().map(|m| m.device).collect(),
             layout: layout.clone(),
             owners: owners.clone(),
@@ -543,6 +557,8 @@ impl Owner {
             last_state: Instant::now(),
             displays: vec![],
             displays_observed: false,
+            #[cfg(windows)]
+            require_console_displays: false,
             display_layout_dependency: None,
             detached,
             discovery: None,
@@ -1343,11 +1359,16 @@ impl Owner {
                     .into_iter()
                     .find(|register| register.kind() == Ok(2))
                     .ok_or(v1::ErrorCode::MalformedFrame)?;
+                let order_kind = oink_network::device_order::REGISTER_KIND;
+                let incoming_order = state.registers()?.0.into_iter().find(|r| r.kind() == Ok(order_kind));
                 let candidate = self.state.receive_update(&state, peer.device_id, self.identity.id())?;
                 // A stale or losing concurrent layout update is valid input,
                 // but the sender must learn the register selected by our
-                // counter-only merge and device-id tie-break.
-                let resend_layout = candidate.layout()? != incoming_layout;
+                // counter-only merge and device-id tie-break. The device order
+                // register converges the same way; a 0.3.x sender without it
+                // relays it opaquely once it has been sent.
+                let resend_layout =
+                    candidate.layout()? != incoming_layout || candidate.register(order_kind)? != incoming_order;
                 let local_removed = !candidate.roster().contains(self.identity.id());
                 let removed = self
                     .sessions
@@ -1833,10 +1854,11 @@ impl Owner {
                 } else {
                     DialMode::PreferDirect
                 };
-                match self.links.dial(peer, addresses, mode) {
+                match self.links.dial(peer, addresses, mode, dial.origin()) {
                     Ok(()) => {
                         dial.active = true;
                         dial.after = None;
+                        dial.requested = false;
                     }
                     Err(_) => dial.after = Some(now + REDIAL_INTERVAL),
                 }

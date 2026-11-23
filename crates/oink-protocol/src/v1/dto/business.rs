@@ -858,6 +858,16 @@ wire_map!(PointerShortcutSlot, no_validation, {
     2 => membership_epoch: u64 = required;
     3 => slot: Option<u8> = optional;
 });
+// Retained group register value (kind 0x1302): whole-list LWW device list order,
+// unknown to 0.3.x peers, which merge and relay it opaquely.
+wire_map!(DeviceOrder, no_validation, {
+    1 => entries: List<DeviceOrderEntry,16> = required;
+});
+wire_map!(DeviceOrderEntry, no_validation, {
+    1 => device: DeviceId = required;
+    2 => membership_epoch: u64 = required;
+    3 => order: i64 = required;
+});
 
 // Optional physical-source hold state; never changes the device lock preference.
 wire_map!(ControlLockEscape, no_validation, {1 => held: bool = required;});
@@ -909,3 +919,6 @@ fn validate_local_click(raw: &RawMap) -> Result<()> {
 // Source answers about its own current console; no credential or credential status.
 wire_map!(ControlUnlockQuery,no_validation,{1=>epoch:u64=required;});
 wire_map!(ControlUnlockReply,no_validation,{1=>epoch:u64=required;2=>unlocked:bool=required;});
+// An unlocked source's per-edge hint. The target never trusts it: it challenges
+// the source with ControlUnlockQuery on the same session before acting.
+wire_map!(ControlSyncUnlock,no_validation,{1=>epoch:u64=required;});

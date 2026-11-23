@@ -58,7 +58,8 @@
     "oink.pointer.entry-protection/1",
     "oink.power/1",
     "oink.cloud-file-links/1",
-    "oink.input.lock-remote-windows/1"
+    "oink.input.lock-remote-windows/1",
+    "oink.auto-unlock.sync/1"
   ],
   "diagnostic_events": [
     "protocol-violation/1",
@@ -2162,6 +2163,10 @@
         [
           5,
           "InputBacklog"
+        ],
+        [
+          6,
+          "RemoteDesktop"
         ]
       ]
     ],
@@ -12755,6 +12760,34 @@
         ],
         "name": "ControlUnlockReply"
       }
+    },
+    {
+      "capabilities": [
+        "oink.input/1",
+        "oink.auto-unlock/1",
+        "oink.auto-unlock.sync/1"
+      ],
+      "id": 4869,
+      "name": "ControlSyncUnlock",
+      "pause": "Suspend",
+      "routes": [
+        {
+          "extra_capabilities": [],
+          "kind": 3,
+          "transport": "Reliable"
+        }
+      ],
+      "schema": {
+        "fields": [
+          {
+            "absence": "required",
+            "key": 1,
+            "name": "epoch",
+            "shape": "u64"
+          }
+        ],
+        "name": "ControlSyncUnlock"
+      }
     }
   ],
   "open_enums": [
@@ -13243,6 +13276,10 @@
     [
       4865,
       "PointerShortcutSlots"
+    ],
+    [
+      4866,
+      "DeviceOrder"
     ]
   ],
   "reserved_capabilities": [
@@ -13796,6 +13833,17 @@
         {
           "absence": "required",
           "key": 1,
+          "name": "epoch",
+          "shape": "u64"
+        }
+      ],
+      "name": "ControlSyncUnlock"
+    },
+    {
+      "fields": [
+        {
+          "absence": "required",
+          "key": 1,
           "name": "available",
           "shape": "bool"
         },
@@ -14176,6 +14224,40 @@
         }
       ],
       "name": "PointerShortcutSlot"
+    },
+    {
+      "fields": [
+        {
+          "absence": "required",
+          "key": 1,
+          "name": "entries",
+          "shape": "List<DeviceOrderEntry,16>"
+        }
+      ],
+      "name": "DeviceOrder"
+    },
+    {
+      "fields": [
+        {
+          "absence": "required",
+          "key": 1,
+          "name": "device",
+          "shape": "DeviceId"
+        },
+        {
+          "absence": "required",
+          "key": 2,
+          "name": "membership_epoch",
+          "shape": "u64"
+        },
+        {
+          "absence": "required",
+          "key": 3,
+          "name": "order",
+          "shape": "i64"
+        }
+      ],
+      "name": "DeviceOrderEntry"
     },
     {
       "fields": [

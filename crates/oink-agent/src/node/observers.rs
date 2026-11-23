@@ -18,6 +18,9 @@ impl Node {
     }
 
     pub(super) fn current_displays(&self) -> anyhow::Result<Vec<DisplayInfo>> {
+        if self.remote_desktop() {
+            return Ok(Vec::new());
+        }
         match &self.inner.display_backend {
             Some(backend) => Ok(backend.displays()?),
             None => Ok(self.inner.initial_displays.clone()),
@@ -25,6 +28,9 @@ impl Node {
     }
 
     pub(crate) fn current_active_displays(&self) -> anyhow::Result<Vec<DisplayInfo>> {
+        if self.remote_desktop() {
+            return Ok(Vec::new());
+        }
         match &self.inner.display_backend {
             Some(backend) => Ok(backend.active_displays()?),
             None => Ok(self.inner.initial_displays.clone()),
@@ -109,6 +115,7 @@ impl Node {
                 let mut last_pointer = None;
                 let mut last_capture_application = None;
                 let mut last_session = None;
+                let mut unlock_edge = crate::auto_unlock::sync::UnlockEdge::default();
                 let mut display_revision = 0;
                 let mut enumerated = None;
                 let mut display_retry_at = None;
@@ -131,6 +138,14 @@ impl Node {
                         node.inner.windows_access.publish(observed);
                         node.emit(ApiEvent::Permissions(crate::agent_api::permission_items(&node)));
                     }
+                    let remote_desktop = node.remote_desktop();
+                    match node.apply_remote_desktop(remote_desktop) {
+                        Ok(true) => {
+                            dirty.store(true, Ordering::Release);
+                        }
+                        Ok(false) => {}
+                        Err(error) => tracing::warn!(?error, "session pause transition pending"),
+                    }
                     let backend = node.input_backend();
                     let observation_started = Instant::now();
                     let session_observation = backend.session_lock_observation();
@@ -144,11 +159,18 @@ impl Node {
                         input.send(InputCommand::SessionLocked(session));
                         last_session = Some(session);
                     }
+                    if unlock_edge.observe(session) {
+                        // Ordinary pool: the Windows own-unlock check is a local RPC.
+                        let edge = node.clone();
+                        node.inner
+                            .rt
+                            .spawn_blocking(move || crate::auto_unlock::local_unlock_edge(&edge));
+                    }
                     let now = Instant::now();
                     let refresh_displays = dirty.swap(false, Ordering::AcqRel)
                         || display_retry_at.is_some_and(|at| now >= at)
                         || (!display_notifications && now >= display_fallback_at);
-                    if refresh_displays || native_retry_at.is_some_and(|at| now >= at) {
+                    if !remote_desktop && (refresh_displays || native_retry_at.is_some_and(|at| now >= at)) {
                         // Reconfiguration callbacks also cover mode identity changes
                         // whose visible bounds stay equal. Never read native state
                         // on the idle profile clock; retry only failed observations.
@@ -166,7 +188,7 @@ impl Node {
                             }
                         }
                     }
-                    if refresh_displays {
+                    if refresh_displays && !remote_desktop {
                         display_fallback_at = Instant::now() + Duration::from_secs(30);
                         let _arrangement = lock(&node.inner.profiles.native.observation_gate);
                         #[cfg(windows)]
@@ -243,6 +265,7 @@ impl Node {
                                 group.sleep();
                             } else {
                                 group.wake();
+                                crate::usage_days::system_resumed();
                             }
                         }
                         if let Some(state) = pending_power
