@@ -168,6 +168,7 @@ jobs:
       - name: Renew signed update manifests when no new MSI build is needed
         if: steps.plan.outputs.should_build != 'true'
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           WINDOWS_UPDATE_ED25519_PEM_WIN_2026_01: ${{ secrets.WINDOWS_UPDATE_ED25519_PEM_WIN_2026_01 }}
         run: |
           set -euo pipefail
@@ -175,9 +176,9 @@ jobs:
             echo "WINDOWS_UPDATE_ED25519_PEM_WIN_2026_01 secret not set; skipping manifest renewal."
             exit 0
           fi
-          if git ls-remote --exit-code --heads origin update-feed-state >/dev/null 2>&1; then
-            git worktree add "$RUNNER_TEMP/feed-state" origin/update-feed-state
-            git -C "$RUNNER_TEMP/feed-state" checkout -B update-feed-state origin/update-feed-state
+          FEED_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git ls-remote --exit-code --heads "$FEED_URL" update-feed-state >/dev/null 2>&1; then
+            git clone --branch update-feed-state --single-branch "$FEED_URL" "$RUNNER_TEMP/feed-state"
             python3 tools/fork_update_feed.py renew --state "$RUNNER_TEMP/feed-state"
             git -C "$RUNNER_TEMP/feed-state" add -A
             if ! git -C "$RUNNER_TEMP/feed-state" diff --cached --quiet; then
@@ -283,7 +284,7 @@ jobs:
           $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           $dev = Join-Path $vs 'Common7/Tools/VsDevCmd.bat'
 
-          $binaries = Get-ChildItem $payloadDir -Include *.exe,*.dll -File
+          $binaries = @(Get-ChildItem -LiteralPath $payloadDir -File | Where-Object { $_.Extension -in '.exe', '.dll' })
           if ($binaries.Count -lt 7) {
             throw "Expected at least 7 PE images in payload, found $($binaries.Count)"
           }
@@ -332,17 +333,22 @@ jobs:
           - Upstream commit: \`${UPSTREAM_SHA}\`
           EOF
 
-          PRERELEASE_ARGS=()
-          if [[ "$CHANNEL" == "beta" ]]; then
-            PRERELEASE_ARGS+=(--prerelease)
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$STAGE"/*.msi "$STAGE/release.json" "$STAGE/SHA256SUMS" --clobber
+          elif [[ "$CHANNEL" == "beta" ]]; then
+            gh release create "$RELEASE_TAG" \
+              --target "$HEAD_SHA" \
+              --title "Oink ${VERSION} (Windows Server 2019 — ${RELEASE_TAG})" \
+              --notes-file "$RUNNER_TEMP/release-notes.md" \
+              --prerelease \
+              "$STAGE"/*.msi "$STAGE/release.json" "$STAGE/SHA256SUMS"
+          else
+            gh release create "$RELEASE_TAG" \
+              --target "$HEAD_SHA" \
+              --title "Oink ${VERSION} (Windows Server 2019 — ${RELEASE_TAG})" \
+              --notes-file "$RUNNER_TEMP/release-notes.md" \
+              "$STAGE"/*.msi "$STAGE/release.json" "$STAGE/SHA256SUMS"
           fi
-
-          gh release create "$RELEASE_TAG" \
-            --target "$HEAD_SHA" \
-            --title "Oink ${VERSION} (Windows Server 2019 — ${RELEASE_TAG})" \
-            --notes-file "$RUNNER_TEMP/release-notes.md" \
-            "${PRERELEASE_ARGS[@]}" \
-            "$STAGE"/*.msi "$STAGE/release.json" "$STAGE/SHA256SUMS"
 
       - name: Upload MSI workflow artifact
         uses: actions/upload-artifact@v4
@@ -372,34 +378,23 @@ jobs:
           fi
 
           FEED_DIR="$RUNNER_TEMP/feed-state"
-          if git ls-remote --exit-code --heads origin update-feed-state >/dev/null 2>&1; then
-            git fetch origin update-feed-state
-            git worktree add "$FEED_DIR" origin/update-feed-state
-            git -C "$FEED_DIR" checkout -B update-feed-state origin/update-feed-state
+          FEED_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git ls-remote --exit-code --heads "$FEED_URL" update-feed-state >/dev/null 2>&1; then
+            git clone --branch update-feed-state --single-branch "$FEED_URL" "$FEED_DIR"
           else
             mkdir -p "$FEED_DIR"
             python tools/fork_update_feed.py init --state "$FEED_DIR"
             git -C "$FEED_DIR" init --initial-branch=update-feed-state
-            git -C "$FEED_DIR" remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+            git -C "$FEED_DIR" remote add origin "$FEED_URL"
           fi
 
-          # Allow brief CDN propagation before v1 HTTPS verification; fall back to local verified bytes if GitHub CDN is still warming.
-          sleep 5
-          if ! python tools/fork_update_feed.py publish \
+          python tools/fork_update_feed.py publish \
             --state "$FEED_DIR" \
             --package-dir "$PKG_DIR" \
             --tag "$RELEASE_TAG" \
             --channel "$CHANNEL" \
-            --run-id "${{ github.run_id }}"; then
-            echo "GitHub Release CDN still propagating; signing with verified local build artifacts..."
-            python tools/fork_update_feed.py publish \
-              --state "$FEED_DIR" \
-              --package-dir "$PKG_DIR" \
-              --tag "$RELEASE_TAG" \
-              --channel "$CHANNEL" \
-              --run-id "${{ github.run_id }}" \
-              --offline-verify
-          fi
+            --run-id "${{ github.run_id }}" \
+            --offline-verify
 
           git -C "$FEED_DIR" config user.name "github-actions[bot]"
           git -C "$FEED_DIR" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
