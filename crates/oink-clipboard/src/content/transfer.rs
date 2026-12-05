@@ -461,6 +461,11 @@ impl Registry {
             grants.set_peer_file_filter(peer, omit_ds_store);
         }
     }
+    pub fn set_peer_win_junk_filter(&self, peer: DeviceId, omit_win_junk: bool) {
+        if let Some(grants) = &self.4 {
+            grants.set_peer_win_junk_filter(peer, omit_win_junk);
+        }
+    }
     pub fn set_peer_safe_symlinks(&self, peer: DeviceId, enabled: bool) {
         if let Some(grants) = &self.4 {
             grants.set_peer_safe_symlinks(peer, enabled);

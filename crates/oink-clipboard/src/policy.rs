@@ -26,6 +26,12 @@ pub struct Settings {
     /// Local source preference; never part of the group configuration.
     #[serde(default = "enabled_by_default")]
     pub remove_ds_store: bool,
+    /// Windows local source preference: omit Thumbs.db, desktop.ini and Office `~$` lock files in folders.
+    #[serde(default = "enabled_by_default")]
+    pub remove_win_junk: bool,
+    /// Local source preference: do not broadcast password-manager (`Concealed`) clipboard entries.
+    #[serde(default = "enabled_by_default")]
+    pub ignore_concealed: bool,
     /// "Clipboard deduplication": do not announce a local change that is a
     /// format subset of the previous clipboard content (crate::dedupe). Local.
     #[serde(default = "enabled_by_default")]
@@ -40,6 +46,8 @@ impl Default for Settings {
             receive: true,
             send: true,
             remove_ds_store: true,
+            remove_win_junk: true,
+            ignore_concealed: true,
             dedupe: true,
         }
     }
@@ -48,6 +56,10 @@ impl Settings {
     /// Only this source Mac's folder children are filtered for a different OS.
     pub fn omit_ds_store_for(self, source_os: &str, target_os: &str) -> bool {
         self.remove_ds_store && source_os == "macos" && !target_os.is_empty() && target_os != "macos"
+    }
+    /// Only this source Windows PC's folder children omit Windows metadata/Office lock files for a different OS.
+    pub fn omit_win_junk_for(self, source_os: &str, target_os: &str) -> bool {
+        self.remove_win_junk && source_os == "windows" && !target_os.is_empty() && target_os != "windows"
     }
 }
 

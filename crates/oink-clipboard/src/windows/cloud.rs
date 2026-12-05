@@ -33,6 +33,7 @@ mod withdrawal;
 use table::DeliveredFile;
 mod completion;
 mod received;
+mod staged_fallback;
 pub(crate) use received::{open_received, received_usage};
 type Hydrate = unsafe extern "system" fn(HANDLE, i64, i64, i32, *mut windows_sys::Win32::System::IO::OVERLAPPED) -> i32;
 type Pin = unsafe extern "system" fn(HANDLE, i32, i32, *mut windows_sys::Win32::System::IO::OVERLAPPED) -> i32;
@@ -258,6 +259,7 @@ impl Drop for Owner {
 }
 
 pub(super) fn initialize(cache: PathBuf) -> Option<Owner> {
+    let staged_root = cache.join("StagedFiles");
     let root = cache.join("CloudFiles");
     let mut current = CURRENT.lock().unwrap();
     if let Some(service) = current.upgrade().filter(|s| !s.stopping.load(Ordering::Acquire)) {
@@ -276,13 +278,14 @@ pub(super) fn initialize(cache: PathBuf) -> Option<Owner> {
         }
         Err(error) => {
             // This is a platform capability branch (missing/disabled Cloud Files,
-            // non-NTFS volume or failed root registration). Remote file
-            // publication reports unavailable before exposing any representation.
+            // non-NTFS volume or failed root registration). Fall back to staged
+            // local CF_HDROP materialization so Server 2019 still receives files.
             tracing::warn!(
                 reason = "platform_unavailable",
                 code = error.raw_os_error(),
-                "cloud file provider unavailable"
+                "cloud file provider unavailable; enabling staged CF_HDROP fallback"
             );
+            staged_fallback::enable(staged_root);
             None
         }
     }
@@ -417,6 +420,86 @@ impl Offer {
                 file.deleted.store(true, Ordering::Release);
             }
             self.service.cancel_received(delivery.id);
+        }
+    }
+}
+
+enum FileOfferInner {
+    Cloud(Offer),
+    Staged {
+        offer: Arc<staged_fallback::StagedOffer>,
+        cancelled: AtomicBool,
+    },
+}
+
+pub(super) struct FileOffer {
+    inner: FileOfferInner,
+    pub virtual_files: bool,
+}
+
+impl FileOffer {
+    pub fn new(
+        entries: Vec<FileEntry>,
+        contents: Arc<dyn FileContents>,
+        inventory: Option<&crate::model::Inventory>,
+    ) -> Option<Self> {
+        if let Some(cloud) = Offer::new(entries.clone(), contents.clone(), inventory) {
+            return Some(Self {
+                virtual_files: cloud.virtual_files,
+                inner: FileOfferInner::Cloud(cloud),
+            });
+        }
+        let root = staged_fallback::root()?;
+        let virtual_files = cloud_files::formats(
+            inventory.map_or(oink_foundation::clipboard::ClipPlatform::Unknown, |i| i.platform),
+            inventory.is_some_and(|i| i.items.iter().any(|item| item.file.is_some() && item.virtual_files)),
+            true,
+        )
+        .virtual_files;
+        Some(Self {
+            virtual_files,
+            inner: FileOfferInner::Staged {
+                offer: staged_fallback::StagedOffer::new(root, entries, contents),
+                cancelled: AtomicBool::new(false),
+            },
+        })
+    }
+
+    pub fn hdrop(&self) -> io::Result<Vec<u8>> {
+        match &self.inner {
+            FileOfferInner::Cloud(cloud) => cloud.hdrop(),
+            FileOfferInner::Staged { offer, cancelled } => offer.hdrop(cancelled),
+        }
+    }
+
+    pub(super) fn cancel(&self) {
+        match &self.inner {
+            FileOfferInner::Cloud(cloud) => cloud.cancel(),
+            FileOfferInner::Staged { offer, cancelled } => {
+                cancelled.store(true, Ordering::Release);
+                offer.cancel();
+            }
+        }
+    }
+
+    pub(in crate::windows) fn target_consumed(&self, entry: usize) -> io::Result<()> {
+        match &self.inner {
+            FileOfferInner::Cloud(cloud) => cloud.target_consumed(entry),
+            FileOfferInner::Staged { .. } => Ok(()),
+        }
+    }
+
+    pub(in crate::windows) fn move_completed(&self) -> io::Result<()> {
+        match &self.inner {
+            FileOfferInner::Cloud(cloud) => cloud.move_completed(),
+            FileOfferInner::Staged { .. } => Ok(()),
+        }
+    }
+
+    pub(in crate::windows) fn optimized_move_completed(&self) -> io::Result<()> {
+        match &self.inner {
+            FileOfferInner::Cloud(cloud) => cloud.optimized_move_completed(),
+            FileOfferInner::Staged { .. } => Ok(()),
         }
     }
 }

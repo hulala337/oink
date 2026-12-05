@@ -484,6 +484,8 @@ pub struct Router {
     focus_lock: Option<crate::control::FocusLock>,
     /// Device policy survives departures; focus_lock only describes an active pin.
     owner_pointer_locked: bool,
+    /// Automatic foreground-process focus pin on the local device; independent of manual lock.
+    app_focus_locked: bool,
     /// Physical-source escape snapshots received on each admitted input stream.
     lock_escape_sources: HashSet<DeviceId>,
     lock_escape_keys: HashSet<KeyCode>,
@@ -561,6 +563,9 @@ pub struct Router {
     remote_volume_origins: HashMap<DeviceId, (crate::input::VolumeKey, crate::input::VolumeKeyOrigin)>,
     volume_targets: HashMap<(DeviceId, KeyCode), VolumeTarget>,
     trail_probe: Option<Arc<dyn Fn(Point) -> Option<crate::control::TrailContinuation> + Send + Sync>>,
+    brightness_probe: Option<Arc<dyn Fn(i8) + Send + Sync>>,
+    /// Active Windows Alt+Tab -> Mac Cmd+Tab modifier swap: `(mac_peer, alt_key, cmd_source_key)`.
+    win_alt_tab_swap: Option<(DeviceId, KeyCode, KeyCode)>,
     /// 全局快捷键：在本机键盘上识别，不论焦点在哪台设备。
     hotkeys: Hotkeys,
     // A consumed DOWN owes an UP even when pause clears ordinary routing holds.
@@ -660,6 +665,7 @@ impl Router {
             update_remote_until: 0,
             focus_lock: None,
             owner_pointer_locked: false,
+            app_focus_locked: false,
             lock_escape_sources: HashSet::new(),
             lock_escape_keys: HashSet::new(),
             last_lock_escape: false,
@@ -706,6 +712,8 @@ impl Router {
             remote_volume_origins: HashMap::new(),
             volume_targets: HashMap::new(),
             trail_probe: None,
+            brightness_probe: None,
+            win_alt_tab_swap: None,
             hotkeys: Hotkeys::default(),
             consumed_mouse_shortcuts: HashSet::new(),
             mouse_release_actions: HashMap::new(),
@@ -794,6 +802,9 @@ impl Router {
             }
         }
         let preference_changed = self.cfg.settings.game_mode_preference != settings.game_mode_preference;
+        if self.cfg.settings.smart_window_switch && !settings.smart_window_switch {
+            self.cancel_win_alt_tab_swap();
+        }
         self.cfg.settings = settings;
         self.publish_lock_escape();
         if preference_changed {
@@ -2277,7 +2288,16 @@ impl Router {
             }
             self.keys.insert(code, vec![t]);
             self.key_repeats.remove(&code);
+            if let Some((_, _, s_cmd)) = self.win_alt_tab_swap
+                && code == s_cmd
+            {
+                self.cancel_win_alt_tab_swap();
+                self.keys.insert(code, vec![t]);
+            }
             if let Target::Remote(d) = t {
+                if code == KeyCode::keyboard(0x2b) {
+                    self.maybe_start_win_alt_tab_swap(d);
+                }
                 if let Some(action) = crate::input::VolumeKey::from_code(code)
                     && let Some(origin) = self.local_volume_origin
                 {
@@ -2287,10 +2307,21 @@ impl Router {
                 return Disposition::Swallow;
             }
             if t == Target::Local {
+                if self.cfg.os == Os::Windows
+                    && self.cfg.settings.ddc_brightness
+                    && code.page() == KeyCode::PAGE_CONSUMER
+                    && matches!(code.usage(), 0x6f | 0x70)
+                    && let Some(probe) = &self.brightness_probe
+                {
+                    probe(if code.usage() == 0x6f { 8 } else { -8 });
+                }
                 self.volume_decision(self.me(), code, None, false);
             }
             disposition_for(t == Target::Local)
         } else {
+            if self.win_alt_tab_swap.is_some_and(|(_, s_alt, _)| s_alt == code) {
+                self.cancel_win_alt_tab_swap();
+            }
             // 没见过按下（路由启动前按下的）：交给本机。
             let Some(ts) = self.keys.remove(&code) else {
                 return Disposition::Pass;
@@ -3175,6 +3206,15 @@ impl Router {
             return;
         }
         if origin == self.me() || !repeatable(code) {
+            if self.cfg.os == Os::Windows
+                && origin != self.me()
+                && self.cfg.settings.ddc_brightness
+                && code.page() == KeyCode::PAGE_CONSUMER
+                && matches!(code.usage(), 0x6f | 0x70)
+                && let Some(probe) = &self.brightness_probe
+            {
+                probe(if code.usage() == 0x6f { 8 } else { -8 });
+            }
             return;
         }
         let Some(h) = self.held.get_mut(&origin) else {
@@ -3562,6 +3602,14 @@ impl Router {
         // Ignore them before transforms/held state, so Windows never injects an
         // unsupported key or reports a platform mapping error.
         if self.cfg.os == Os::Windows && code.is_brightness() {
+            if pressed
+                && self.cfg.settings.ddc_brightness
+                && code.page() == KeyCode::PAGE_CONSUMER
+                && matches!(code.usage(), 0x6f | 0x70)
+                && let Some(probe) = &self.brightness_probe
+            {
+                probe(if code.usage() == 0x6f { 8 } else { -8 });
+            }
             return;
         }
         if !pressed {
@@ -3603,6 +3651,15 @@ impl Router {
         if code == KeyCode::MENU_MASK && self.cfg.os != Os::Windows {
             // 菜单遮罩键只对 Windows 有意义，其他系统忽略。
             return;
+        }
+        if pressed
+            && mapped == KeyCode::keyboard(0x2b)
+            && self.cfg.os == Os::Windows
+            && self.cfg.settings.smart_window_switch
+            && origin != self.me()
+            && self.peers.get(&origin).is_some_and(|p| p.os == Os::MacOS)
+        {
+            self.maybe_rebind_mac_cmd_tab_on_windows(origin);
         }
         self.target_mapped_key(origin, code, mapped, pressed);
     }
@@ -3768,6 +3825,124 @@ impl Router {
     }
     pub fn set_local_input_transform(&mut self, settings: oink_foundation::input_transform::InputTransform) {
         self.input_transforms.insert(self.me(), settings);
+    }
+
+    pub fn set_brightness_probe(&mut self, probe: Arc<dyn Fn(i8) + Send + Sync>) {
+        self.brightness_probe = Some(probe);
+    }
+
+    pub(super) fn cancel_win_alt_tab_swap(&mut self) {
+        if let Some((_, _, cmd_src)) = self.win_alt_tab_swap.take()
+            && let Some(targets) = self.keys.remove(&cmd_src)
+        {
+            self.release_local_key(cmd_src, targets);
+        }
+    }
+
+    pub(super) fn cancel_win_alt_tab_swap_peer(&mut self, peer: DeviceId) {
+        if self.win_alt_tab_swap.is_some_and(|(p, _, _)| p == peer) {
+            self.cancel_win_alt_tab_swap();
+        }
+    }
+
+    fn maybe_start_win_alt_tab_swap(&mut self, target_peer: DeviceId) {
+        if self.cfg.os != Os::Windows
+            || !self.cfg.settings.smart_window_switch
+            || !self.peers.get(&target_peer).is_some_and(|p| p.os == Os::MacOS)
+        {
+            return;
+        }
+        if self.win_alt_tab_swap.is_some_and(|(p, _, _)| p == target_peer) {
+            return;
+        }
+        // Only adapt plain Alt+Tab / Alt+Shift+Tab when neither Ctrl nor Win is held.
+        if [
+            KeyCode::LEFT_CTRL,
+            KeyCode::RIGHT_CTRL,
+            KeyCode::LEFT_GUI,
+            KeyCode::RIGHT_GUI,
+        ]
+        .iter()
+        .any(|k| self.keys.contains_key(k))
+        {
+            return;
+        }
+        let Some(alt_key) = [KeyCode::LEFT_ALT, KeyCode::RIGHT_ALT]
+            .into_iter()
+            .find(|k| self.keys.get(k).is_some_and(|ts| ts.contains(&Target::Remote(target_peer))))
+        else {
+            return;
+        };
+        let keyboard = self
+            .input_transforms
+            .get(&self.me())
+            .cloned()
+            .unwrap_or_else(|| oink_foundation::input_transform::InputTransform::initial("windows"))
+            .resolve(target_peer, "macos")
+            .keyboard;
+        if matches!(keyboard.map(alt_key), KeyCode::LEFT_GUI | KeyCode::RIGHT_GUI) {
+            return;
+        }
+        let Some(cmd_src) = [
+            KeyCode::LEFT_CTRL,
+            KeyCode::LEFT_GUI,
+            KeyCode::RIGHT_CTRL,
+            KeyCode::RIGHT_GUI,
+        ]
+        .into_iter()
+        .find(|&candidate| {
+            !self.keys.contains_key(&candidate)
+                && matches!(keyboard.map(candidate), KeyCode::LEFT_GUI | KeyCode::RIGHT_GUI)
+        }) else {
+            return;
+        };
+        self.send(
+            target_peer,
+            Message::Input(InputMsg::Key {
+                code: alt_key,
+                pressed: false,
+            }),
+        );
+        self.keys.insert(alt_key, vec![Target::Dropped]);
+        self.keys.insert(cmd_src, vec![Target::Remote(target_peer)]);
+        self.send(
+            target_peer,
+            Message::Input(InputMsg::Key {
+                code: cmd_src,
+                pressed: true,
+            }),
+        );
+        self.win_alt_tab_swap = Some((target_peer, alt_key, cmd_src));
+    }
+
+    fn maybe_rebind_mac_cmd_tab_on_windows(&mut self, origin: DeviceId) {
+        let Some((gui_src, old_mapped)) = self.held.get(&origin).and_then(|h| {
+            let has_alt = h
+                .keys
+                .values()
+                .any(|m| matches!(*m, KeyCode::LEFT_ALT | KeyCode::RIGHT_ALT));
+            if has_alt {
+                return None;
+            }
+            [KeyCode::LEFT_GUI, KeyCode::RIGHT_GUI]
+                .into_iter()
+                .find_map(|k| {
+                    let mapped = *h.keys.get(&k)?;
+                    matches!(mapped, KeyCode::LEFT_CTRL | KeyCode::RIGHT_CTRL).then_some((k, mapped))
+                })
+        }) else {
+            return;
+        };
+        self.release_key_ref(old_mapped);
+        if let Some(h) = self.held.get_mut(&origin) {
+            h.keys.insert(gui_src, KeyCode::LEFT_ALT);
+        }
+        let rc = self.key_refs.entry(KeyCode::LEFT_ALT).or_insert(0);
+        *rc += 1;
+        if *rc == 1 {
+            self.out
+                .push(Output::Inject(self.native_key_event(origin, KeyCode::LEFT_ALT, true)));
+        }
     }
 
     pub fn set_peer_input_transform(
@@ -4414,6 +4589,7 @@ impl Router {
     fn leave_blocked(&self) -> bool {
         (self.game_mode().active && !self.pointer_lock_escape_held())
             || (self.locked() && !self.pointer_lock_escape_held())
+            || (self.app_focus_locked && self.holder == self.me() && !self.pointer_lock_escape_held())
             || self.system_clip_blocks_exit()
             || self.paused
             || self.handoff_blocked()

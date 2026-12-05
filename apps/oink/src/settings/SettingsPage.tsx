@@ -101,6 +101,8 @@ export function SettingsPage({ open, platform, api, capsIme, query, jump, onActi
     const { prefs, set } = api;
     const [logDraft,setLogDraft] = useState(prefs.logMaxMb);
     useEffect(()=>setLogDraft(prefs.logMaxMb),[prefs.logMaxMb]);
+    const [procDraft,setProcDraft] = useState(prefs.autoLockProcesses);
+    useEffect(()=>setProcDraft(prefs.autoLockProcesses),[prefs.autoLockProcesses]);
     const agentState = useAgent();
     const { theme, setTheme, accent, setAccent, motion, setMotion } = useOink();
     const scroller = useRef<HTMLDivElement | null>(null);
@@ -306,16 +308,24 @@ export function SettingsPage({ open, platform, api, capsIme, query, jump, onActi
             case 'forwardInjectedInput':
             case 'takeForegroundOnLeave':
             case 'quickerCompat':
+            case 'cornerResistance':
+            case 'smartWindowSwitch':
+            case 'ddcBrightness':
+            case 'autoLockApps':
             case 'syncUnlock':
             case 'keepAwake':
             case 'pointerTrail':
             case 'keepLocalPlayback':
             case 'diagnostics':
             case 'removeDsStore':
+            case 'removeWinJunk':
+            case 'ignoreConcealed':
             case 'clipReceive':
             case 'clipSend':
             case 'clipDedupe':
                 return sw(item.id);
+            case 'autoLockProcesses':
+                return { node: <Input size="sm" aria-label={label} value={procDraft} disabled={!prefs.autoLockApps} onChange={setProcDraft} onBlur={()=>{ if(procDraft !== prefs.autoLockProcesses) { set('autoLockProcesses', procDraft); onLog(`${label}：${procDraft}`); } }}/>, stack: true };
             case 'touchpadInject': return {
                 desc: !contactsAvailable ? <>{text(item.desc, platform)} · {tr('原生触摸板注入暂不可用')}</> : undefined,
                 node: <Switch aria-label={label} checked={prefs.touchpadInject} onChange={toggle('touchpadInject',label)} disabled={!contactsAvailable}/>,

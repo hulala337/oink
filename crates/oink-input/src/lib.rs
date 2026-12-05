@@ -389,6 +389,15 @@ pub trait InputBackend: Send + Sync {
     fn foreground_bundle_id(&self, _foreground: u64) -> Option<String> {
         None
     }
+    /// Lowercase executable filename (e.g. `mstsc.exe`) of the given foreground window handle,
+    /// queried on the ordinary observer thread for local foreground-app pointer lock matching.
+    fn foreground_process_name(&self, _foreground: u64) -> Option<String> {
+        None
+    }
+    /// Enable/disable Windows DDC/CI hardware monitor brightness control on brightness keys.
+    fn set_ddc_brightness(&self, _enabled: bool) {}
+    /// Adjust local external monitor hardware brightness by a relative percentage step (e.g. `+8` / `-8`).
+    fn adjust_display_brightness(&self, _delta_percent: i8) {}
     /// Reconcile an ambiguous platform snapshot before automatic detection.
     /// Call outside the input callback/router lock, after the read-only sample.
     /// `eligible` means local focus, Auto and not paused; `captured` is the current

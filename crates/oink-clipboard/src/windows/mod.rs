@@ -175,7 +175,7 @@ impl ClipboardBackend for WinClipboard {
         fixed.push((f.preferred_drop_effect, DROPEFFECT_COPY.to_le_bytes().to_vec()));
 
         let spec = vfile::Spec {
-            cloud: cloud::Offer::new(entries.to_vec(), contents.clone(), None),
+            cloud: cloud::FileOffer::new(entries.to_vec(), contents.clone(), None),
             descriptors,
             fixed,
             contents,

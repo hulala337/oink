@@ -1125,6 +1125,8 @@ mod tests {
                     crate::api::HotkeyAction::ToggleMicrophoneMute
                         | crate::api::HotkeyAction::OpenWindow
                         | crate::api::HotkeyAction::MovePointerNext
+                        | crate::api::HotkeyAction::BrightnessUp
+                        | crate::api::HotkeyAction::BrightnessDown
                 )
         }));
         assert!(s.show_status_icon);

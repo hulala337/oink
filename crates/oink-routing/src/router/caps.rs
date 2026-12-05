@@ -133,6 +133,7 @@ impl Router {
         }
     }
     pub(super) fn cancel_caps(&mut self) {
+        self.cancel_win_alt_tab_swap();
         if self.caps_press.is_some() {
             self.release_caps();
             self.keys.remove(&KeyCode::CAPS_LOCK);
@@ -140,6 +141,7 @@ impl Router {
         }
     }
     pub(super) fn cancel_caps_peer(&mut self, peer: DeviceId) {
+        self.cancel_win_alt_tab_swap_peer(peer);
         if self.caps_press.is_some_and(|c| c.target == Target::Remote(peer)) {
             self.cancel_caps();
         }

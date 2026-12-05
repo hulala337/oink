@@ -71,7 +71,7 @@ mod shell_drop_tests;
 
 /// 写入虚拟文件所需的全部内容（在调用方线程准备好，交给剪贴板线程）。
 pub(crate) struct Spec {
-    pub cloud: Option<super::cloud::Offer>,
+    pub cloud: Option<super::cloud::FileOffer>,
     pub descriptors: Descriptors,
     /// 其他 HGLOBAL 格式：其他表示形式、`Preferred DropEffect`、隐私标记。
     pub fixed: Vec<(u32, Vec<u8>)>,
@@ -303,7 +303,7 @@ pub(crate) struct Shared {
     /// 退出前的 `OleFlushClipboard`：不再提供文件格式。
     flushing: AtomicBool,
     cloud_paths: bool,
-    cloud: Option<Arc<super::cloud::Offer>>,
+    cloud: Option<Arc<super::cloud::FileOffer>>,
     hosted_drag: AtomicBool,
     async_running: AtomicBool,
     drag_diagnostics: OnceLock<Arc<super::dnd::drop_trace::Session>>,
@@ -488,7 +488,7 @@ struct ObjState {
 
 #[implement(IDataObject, IDataObjectAsyncCapability, Agile = false)]
 struct DataObject {
-    cloud: Option<Arc<super::cloud::Offer>>,
+    cloud: Option<Arc<super::cloud::FileOffer>>,
     virtual_files: bool,
     native: Option<super::content::target::Target>,
     shared: Arc<Shared>,

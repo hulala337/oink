@@ -1180,7 +1180,7 @@ pub(super) fn data_object(spec: &DragSpec) -> Result<(IDataObject, Arc<vfile::Sh
             ClipData::Files(entries) => match &spec.files {
                 Some(contents) => {
                     let registration_at = Instant::now();
-                    cloud = super::cloud::Offer::new(
+                    cloud = super::cloud::FileOffer::new(
                         entries.clone(),
                         contents.clone(),
                         spec.native.as_ref().map(|n| &n.inventory),

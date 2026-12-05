@@ -57,12 +57,19 @@ export interface Prefs {
     forwardInjectedInput: boolean;
     takeForegroundOnLeave: boolean;
     quickerCompat: boolean;
+    cornerResistance: boolean;
+    smartWindowSwitch: boolean;
+    ddcBrightness: boolean;
+    autoLockApps: boolean;
+    autoLockProcesses: string;
     syncUnlock: boolean;
     pointerTrail: boolean;
     clipReceive: boolean;
     clipSend: boolean;
     clipDedupe: boolean;
     removeDsStore: boolean;
+    removeWinJunk: boolean;
+    ignoreConcealed: boolean;
     audioEncodingQuality: 'smooth' | 'quality' | 'lossless';
     audioDevice: string;
     keepLocalPlayback: boolean;
@@ -97,12 +104,19 @@ export const DEFAULT_PREFS: Prefs = {
     forwardInjectedInput: true,
     takeForegroundOnLeave: false,
     quickerCompat: false,
+    cornerResistance: true,
+    smartWindowSwitch: true,
+    ddcBrightness: true,
+    autoLockApps: true,
+    autoLockProcesses: 'mstsc.exe, vmconnect.exe, vmware-vmx.exe, vmware.exe, VirtualBoxVM.exe',
     syncUnlock: false,
     pointerTrail: true,
     clipReceive: true,
     clipSend: true,
     clipDedupe: true,
     removeDsStore: true,
+    removeWinJunk: true,
+    ignoreConcealed: true,
     audioEncodingQuality: 'quality',
     audioDevice: 'default',
     keepLocalPlayback: false,

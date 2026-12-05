@@ -182,7 +182,7 @@ export interface ScrollSettings { speed: number }
 export type PointerReference = { type: "last_screen" } | { type: "fixed"; display: string };
 export type PointerScaling = "physical" | "proportional";
 export interface PointerSettings { reference: PointerReference; scaling: PointerScaling; drag_across_devices: boolean }
-export type HotkeyAction = "switch_layout" | "lock_remote_windows" | "toggle_microphone_mute" | "lock_escape" | "lock_focus" | "return_pointer_home" | "toggle_sharing" | "open_window" | "toggle_game_mode" | "pause_all" | "move_pointer_to" | "move_pointer_next";
+export type HotkeyAction = "switch_layout" | "lock_remote_windows" | "toggle_microphone_mute" | "lock_escape" | "lock_focus" | "return_pointer_home" | "toggle_sharing" | "open_window" | "toggle_game_mode" | "pause_all" | "move_pointer_to" | "move_pointer_next" | "brightness_up" | "brightness_down";
 export interface Hotkey { action: HotkeyAction; device?: DeviceKey; profile?: string; keys: string[]; enabled: boolean }
 export type EventFrequency = "hz125" | "hz250" | "hz500" | "unlimited";
 export interface KeySupport { macos: number[]; windows: number[] }
@@ -205,6 +205,11 @@ export interface InputSettings {
   take_foreground_on_leave: boolean;
   /** Windows device-local Quicker compatibility mode (remote mouse buttons injected untagged). */
   quicker_compat?: boolean;
+  windows_corner_resistance?: boolean;
+  smart_window_switch?: boolean;
+  ddc_brightness?: boolean;
+  auto_lock_apps?: boolean;
+  auto_lock_processes?: string;
   /** Device-local: unlock group devices with automatic unlock when this one is unlocked. */
   sync_unlock_others?: boolean;
   emergency_hold_ms: number;
@@ -229,7 +234,7 @@ export interface CacheDevice { device: DeviceKey; usage: CacheUsage }
 export interface CacheDeviceClear { device: DeviceKey; result: { removed_bytes: number; kept_bytes: number; usage: CacheUsage } }
 
 export interface ClipboardSettings {
-  receive?: boolean; send?: boolean; remove_ds_store?: boolean; dedupe?: boolean;
+  receive?: boolean; send?: boolean; remove_ds_store?: boolean; remove_win_junk?: boolean; ignore_concealed?: boolean; dedupe?: boolean;
   // Retained settings IPC fields; every format class is always enabled.
   text: true; rich_text: true; images: true; files: true; custom: true;
 }

@@ -36,15 +36,15 @@ export function KeyMapControl({ platform, api, capsIme, label, onLog }: {
     const { prefs, setPrefs } = api;
     const preset = prefs.keyPreset;
     const custom = preset === 'custom';
-    const split = platform === 'mac' && custom && prefs.capsSplit;
+    const split = custom && prefs.capsSplit;
     const map: KeyMap = custom ? prefs.keyCustom[platform] : presetMap(platform, preset, capsIme === true);
-    const targets = platform === 'mac' ? ['ctrl', 'win', 'alt', 'shift', 'caps'] : ['control', 'option', 'command', 'shift', 'caps'];
+    const targets = platform === 'mac' ? ['ctrl', 'win', 'alt', 'shift', 'caps'] : ['control', 'option', 'command', 'shift', 'caps', 'fn'];
     const sources: string[] = platform === 'mac' ? [...MAC_KEYS, ...(custom && prefs.allowFnMapping ? ['fn'] : [])] : WIN_KEYS;
     const choosePreset = (v: KeyPreset) => {
         setPrefs((p) => {
             if (v === 'custom' && !p.keyCustomTouched[platform] && p.keyPreset !== 'custom') {
                 const from = presetMap(platform, p.keyPreset, capsIme === true);
-                return { ...p, keyPreset: v, keyCustom: { ...p.keyCustom, [platform]: from }, keyCustomTouched: { ...p.keyCustomTouched, [platform]: true }, capsSplit: platform === 'mac' ? !!from.capsLong : p.capsSplit };
+                return { ...p, keyPreset: v, keyCustom: { ...p.keyCustom, [platform]: from }, keyCustomTouched: { ...p.keyCustomTouched, [platform]: true }, capsSplit: !!from.capsLong || p.capsSplit };
             }
             return { ...p, keyPreset: v, keyCustomTouched: { ...p.keyCustomTouched, [platform]: p.keyCustomTouched[platform] || p.keyPreset === 'custom' } };
         });
@@ -122,13 +122,15 @@ export function KeyMapControl({ platform, api, capsIme, label, onLog }: {
           </div>))}
       </div>
       {note && <p className="kmap__note">{note}</p>}
-      {platform === 'mac' && custom && (<div className="kmap__options">
+      {custom && (<div className="kmap__options">
           <Row label={tr('Caps Lock 短按 / 长按分开映射')} description={tr('允许为短按和长按 Caps Lock 映射不同功能')}>
             <Switch aria-label={tr('Caps Lock 短按 / 长按分开映射')} checked={prefs.capsSplit} onChange={setSplit}/>
           </Row>
+          {platform === 'mac' && (
           <Row className="kmap__fn" label={tr('允许映射 Fn 键')} description={tr('Fn / 地球键的系统功能可能仍会在本机触发，映射的修饰键会同时发送到远端')}>
             <Switch aria-label={tr('允许映射 Fn 键')} checked={prefs.allowFnMapping} onChange={(on) => setPrefs(p => ({...p, allowFnMapping:on}))}/>
           </Row>
+          )}
         </div>)}
     </div>);
 }

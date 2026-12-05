@@ -398,12 +398,16 @@ impl ClipHandle {
                     operation.stream.cancel();
                     return;
                 };
-                let omit_ds_store = self
-                    .shared
-                    .links
-                    .peer_os(peer)
-                    .is_some_and(|os| self.settings().omit_ds_store_for(std::env::consts::OS, &os));
+                let peer_os = self.shared.links.peer_os(peer);
+                let current_settings = self.settings();
+                let omit_ds_store = peer_os
+                    .as_deref()
+                    .is_some_and(|os| current_settings.omit_ds_store_for(std::env::consts::OS, os));
+                let omit_win_junk = peer_os
+                    .as_deref()
+                    .is_some_and(|os| current_settings.omit_win_junk_for(std::env::consts::OS, os));
                 registry.set_peer_file_filter(peer, omit_ds_store);
+                registry.set_peer_win_junk_filter(peer, omit_win_junk);
                 registry.set_peer_exec_bits(peer, self.shared.links.peer_exec_bits(peer, operation.stream.link()));
                 registry.set_peer_safe_symlinks(
                     peer,

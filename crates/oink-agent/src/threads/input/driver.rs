@@ -212,8 +212,11 @@ impl Driver {
         router.set_settings((*settings).clone());
         let native = inject.backend();
         native.set_quicker_compat(settings.quicker_compat);
+        native.set_ddc_brightness(settings.ddc_brightness);
         let modifier_backend = native.clone();
         router.set_modifier_release_probe(Arc::new(move |mask| modifier_backend.reconcile_passed_modifiers(mask)));
+        let brightness_backend = native.clone();
+        router.set_brightness_probe(Arc::new(move |delta| brightness_backend.adjust_display_brightness(delta)));
         router.set_local_feel(native.feel_profile());
         let trail = super::trail::Trail::new();
         trail.duration(settings.cursor_trail_duration_ms);
@@ -340,6 +343,9 @@ impl Driver {
                     // An atomic at the injection boundary. A press and its release may
                     // differ in tagging across a toggle without leaving a hold.
                     self.inject.backend().set_quicker_compat(settings.quicker_compat);
+                }
+                if settings.ddc_brightness != self.settings.ddc_brightness {
+                    self.inject.backend().set_ddc_brightness(settings.ddc_brightness);
                 }
                 if settings.cursor_trail_duration_ms != self.settings.cursor_trail_duration_ms {
                     self.trail.duration(settings.cursor_trail_duration_ms);
@@ -1057,6 +1063,7 @@ impl Driver {
                 }
             }
             InputCommand::EdgeResistance(regions) => self.adapter.router_mut().set_edge_resistance_regions(regions),
+            InputCommand::AppFocusLock(locked) => self.adapter.router_mut().set_app_focus_locked(locked),
             InputCommand::PointerSample {
                 scope,
                 application,

@@ -224,6 +224,8 @@ struct Grant {
     peer: DeviceId,
     omit_ds_store: bool,
     #[serde(default)]
+    omit_win_junk: bool,
+    #[serde(default)]
     safe_symlinks: bool,
     #[serde(default)]
     exec_bits: bool,
@@ -266,6 +268,7 @@ struct Inner {
     state: Mutex<State>,
     // Request policy lookup must not wait for directory IO holding the journal lock.
     file_filters: Mutex<HashMap<DeviceId, bool>>,
+    win_junk_filters: Mutex<HashMap<DeviceId, bool>>,
     symlink_peers: Mutex<HashMap<DeviceId, bool>>,
     exec_peers: Mutex<HashMap<DeviceId, bool>>,
     fulfilment: Mutex<()>,
@@ -364,6 +367,7 @@ impl SourceGrants {
             clock_started: std::time::Instant::now(),
             fulfilment: Mutex::new(()),
             file_filters: Mutex::default(),
+            win_junk_filters: Mutex::default(),
             symlink_peers: Mutex::default(),
             exec_peers: Mutex::default(),
             state: Mutex::new(State {
@@ -451,6 +455,9 @@ impl SourceGrants {
     pub fn set_peer_file_filter(&self, peer: DeviceId, omit_ds_store: bool) {
         self.0.file_filters.lock().unwrap().insert(peer, omit_ds_store);
     }
+    pub fn set_peer_win_junk_filter(&self, peer: DeviceId, omit_win_junk: bool) {
+        self.0.win_junk_filters.lock().unwrap().insert(peer, omit_win_junk);
+    }
     /// Both endpoints and the authenticated link must support Mac symlink items.
     pub fn set_peer_safe_symlinks(&self, peer: DeviceId, enabled: bool) {
         self.0
@@ -482,6 +489,14 @@ impl SourceGrants {
         cursor: Option<DirectoryCursor>,
     ) -> io::Result<DirectoryPage> {
         let omit = self.0.file_filters.lock().unwrap().get(&peer).copied().unwrap_or(false);
+        let omit_win_junk = self
+            .0
+            .win_junk_filters
+            .lock()
+            .unwrap()
+            .get(&peer)
+            .copied()
+            .unwrap_or(false);
         let links = self
             .0
             .symlink_peers
@@ -491,7 +506,7 @@ impl SourceGrants {
             .copied()
             .unwrap_or(false);
         let exec = self.0.exec_peers.lock().unwrap().get(&peer).copied().unwrap_or(false);
-        if !omit && links && exec {
+        if !omit && !omit_win_junk && links && exec {
             return source.list(id, cursor);
         }
         let mut entries = Vec::new();
@@ -508,7 +523,7 @@ impl SourceGrants {
             entries.extend(page.entries);
             next = page.next;
             if next.is_none() {
-                return file_filter::page_for(omit, links, exec, id, page.version, &entries, cursor);
+                return file_filter::page_for(omit, omit_win_junk, links, exec, id, page.version, &entries, cursor);
             }
         }
     }
@@ -537,6 +552,14 @@ impl SourceGrants {
         // Ordinary persistent links do not wait for this potentially long work.
         let _fulfilment = (!one_shot.is_empty()).then(|| self.0.fulfilment.lock().unwrap());
         let omit_ds_store = self.0.file_filters.lock().unwrap().get(&peer).copied().unwrap_or(false);
+        let omit_win_junk = self
+            .0
+            .win_junk_filters
+            .lock()
+            .unwrap()
+            .get(&peer)
+            .copied()
+            .unwrap_or(false);
         let safe_symlinks = self
             .0
             .symlink_peers
@@ -555,6 +578,7 @@ impl SourceGrants {
                     .find(|grant| {
                         grant.peer == peer
                             && grant.omit_ds_store == omit_ds_store
+                            && grant.omit_win_junk == omit_win_junk
                             && grant.safe_symlinks == safe_symlinks
                             && grant.exec_bits == exec_bits
                             && state.members.get(&peer) == Some(&grant.membership)
@@ -843,6 +867,7 @@ impl SourceGrants {
             active,
             peer,
             omit_ds_store,
+            omit_win_junk,
             safe_symlinks,
             exec_bits,
             membership,
@@ -1022,7 +1047,8 @@ fn resolve(grant: &Grant, id: NodeId) -> io::Result<(PathBuf, local::Fingerprint
             .nodes
             .get(&id.0)
             .is_some_and(|n| n.entry.kind.symlink_target().is_some()))
-        || (grant.omit_ds_store && file_filter::hidden(&grant.nodes, id.0))
+        || ((grant.omit_ds_store || grant.omit_win_junk)
+            && file_filter::hidden(&grant.nodes, id.0, grant.omit_ds_store, grant.omit_win_junk))
     {
         return Err(unavailable(Unavailable::NoSuchItem));
     }
@@ -1107,6 +1133,7 @@ impl Namespace for Context {
                 .ok_or_else(|| unavailable(Unavailable::InvalidData))?;
             return file_filter::page_for(
                 grant.omit_ds_store,
+                grant.omit_win_junk,
                 grant.safe_symlinks,
                 grant.exec_bits,
                 id,
@@ -1121,6 +1148,7 @@ impl Namespace for Context {
         {
             return file_filter::page_for(
                 grant.omit_ds_store,
+                grant.omit_win_junk,
                 grant.safe_symlinks,
                 grant.exec_bits,
                 id,
@@ -1245,6 +1273,7 @@ impl Namespace for Context {
         entries.sort_by(|a, b| a.name.cmp(&b.name));
         let page = file_filter::page_for(
             grant.omit_ds_store,
+            grant.omit_win_junk,
             grant.safe_symlinks,
             grant.exec_bits,
             id,

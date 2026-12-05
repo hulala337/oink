@@ -55,6 +55,8 @@ pub(crate) fn effective(saved: Option<Vec<Hotkey>>, slots: &BTreeMap<DeviceId, O
         HotkeyAction::ToggleMicrophoneMute,
         HotkeyAction::LockRemoteWindows,
         HotkeyAction::MovePointerNext,
+        HotkeyAction::BrightnessUp,
+        HotkeyAction::BrightnessDown,
     ] {
         if !saved.iter().any(|h| h.action == action) {
             saved.push(
@@ -451,6 +453,18 @@ impl Node {
                 tracing::info!("hotkey: toggle game mode on the current focus device");
                 AgentApi::toggle_game_mode(self)
             }
+            HotkeyAction::BrightnessUp => {
+                if self.settings().routing.ddc_brightness {
+                    self.input_backend().adjust_display_brightness(8);
+                }
+                Ok(())
+            }
+            HotkeyAction::BrightnessDown => {
+                if self.settings().routing.ddc_brightness {
+                    self.input_backend().adjust_display_brightness(-8);
+                }
+                Ok(())
+            }
         };
         if let Err(e) = r {
             tracing::warn!(?action, ?e, "hotkey action failed");
@@ -738,7 +752,11 @@ mod tests {
                 .filter(|h| {
                     !matches!(
                         h.action,
-                        HotkeyAction::ToggleMicrophoneMute | HotkeyAction::OpenWindow | HotkeyAction::MovePointerNext
+                        HotkeyAction::ToggleMicrophoneMute
+                            | HotkeyAction::OpenWindow
+                            | HotkeyAction::MovePointerNext
+                            | HotkeyAction::BrightnessUp
+                            | HotkeyAction::BrightnessDown
                     )
                 })
                 .all(|h| h.enabled)

@@ -735,10 +735,14 @@ pub(crate) fn default_hotkeys() -> Vec<Hotkey> {
         device: None,
         profile: None,
         keys: keys.iter().map(|s| s.to_string()).collect(),
-        // Window opening, microphone mute and next-device movement are opt-in.
+        // Window opening, microphone mute, next-device movement and DDC brightness are opt-in.
         enabled: !matches!(
             a,
-            HotkeyAction::OpenWindow | HotkeyAction::ToggleMicrophoneMute | HotkeyAction::MovePointerNext
+            HotkeyAction::OpenWindow
+                | HotkeyAction::ToggleMicrophoneMute
+                | HotkeyAction::MovePointerNext
+                | HotkeyAction::BrightnessUp
+                | HotkeyAction::BrightnessDown
         ),
     };
     vec![
@@ -752,6 +756,8 @@ pub(crate) fn default_hotkeys() -> Vec<Hotkey> {
         k(HotkeyAction::ToggleGameMode, &["Ctrl", "Alt", "G"]),
         k(HotkeyAction::ToggleMicrophoneMute, &["Ctrl", "Alt", "M"]),
         k(HotkeyAction::MovePointerNext, &["Ctrl", "Alt", "N"]),
+        k(HotkeyAction::BrightnessUp, &["Ctrl", "Alt", "PageUp"]),
+        k(HotkeyAction::BrightnessDown, &["Ctrl", "Alt", "PageDown"]),
     ]
 }
 
@@ -774,6 +780,11 @@ pub(crate) fn input_settings(node: &Node) -> InputSettings {
         forward_injected_input: s.routing.forward_injected_input,
         take_foreground_on_leave: s.routing.take_foreground_on_leave,
         quicker_compat: s.routing.quicker_compat,
+        windows_corner_resistance: s.routing.windows_corner_resistance,
+        smart_window_switch: s.routing.smart_window_switch,
+        ddc_brightness: s.routing.ddc_brightness,
+        auto_lock_apps: s.routing.auto_lock_apps,
+        auto_lock_processes: s.routing.auto_lock_processes.clone(),
         forward_wheel_by_lines: s.routing.forward_wheel_by_lines,
         sync_unlock_others: s.sync_unlock_others,
         emergency_hold_ms: s.emergency_hold_ms.get(),
@@ -795,7 +806,15 @@ pub(crate) fn input_settings(node: &Node) -> InputSettings {
         hotkeys: node
             .effective_hotkeys()
             .into_iter()
-            .filter(|h| cfg!(windows) || h.action != HotkeyAction::LockRemoteWindows)
+            .filter(|h| {
+                cfg!(windows)
+                    || !matches!(
+                        h.action,
+                        HotkeyAction::LockRemoteWindows
+                            | HotkeyAction::BrightnessUp
+                            | HotkeyAction::BrightnessDown
+                    )
+            })
             .collect(),
         gestures_enabled: r.forward_gestures,
         return_pointer_on_display_sleep: r.return_pointer_on_display_sleep,
@@ -1450,6 +1469,11 @@ impl AgentApi for Node {
             "forward_wheel_by_lines",
             "take_foreground_on_leave",
             "quicker_compat",
+            "windows_corner_resistance",
+            "smart_window_switch",
+            "ddc_brightness",
+            "auto_lock_apps",
+            "auto_lock_processes",
         ] {
             if let Some(value) = local_patch.as_object_mut().and_then(|p| p.remove(key)) {
                 let routing = local_patch
@@ -1480,6 +1504,11 @@ impl AgentApi for Node {
             routing.forward_injected_input = s.forward_injected_input;
             routing.take_foreground_on_leave = s.take_foreground_on_leave;
             routing.quicker_compat = s.quicker_compat;
+            routing.windows_corner_resistance = s.windows_corner_resistance;
+            routing.smart_window_switch = s.smart_window_switch;
+            routing.ddc_brightness = s.ddc_brightness;
+            routing.auto_lock_apps = s.auto_lock_apps;
+            routing.auto_lock_processes = s.auto_lock_processes.clone();
             routing.forward_wheel_by_lines = s.forward_wheel_by_lines;
             routing.remote_scroll_speed = s.scroll.speed;
             routing.fixed_reference_display = match s.pointer.reference {

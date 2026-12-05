@@ -116,6 +116,7 @@ pub enum InputCommand {
         transform: Option<oink_foundation::input_transform::InputTransform>,
     },
     EdgeResistance(Vec<oink_foundation::input::EdgeResistanceRegion>),
+    AppFocusLock(bool),
     PointerSample {
         /// Focus scope read before sampling; never relabel queued evidence at consumption.
         scope: Option<(u64, DeviceId)>,

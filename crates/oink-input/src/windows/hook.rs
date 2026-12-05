@@ -3027,6 +3027,12 @@ fn keyboard_proc_with_next(code: i32, wparam: WPARAM, lparam: LPARAM, next: impl
             remote = matches!(st.mode, CaptureMode::Remote { .. });
             st.prepare_key(wparam.0 as u32, info, now)
         });
+        if !remote
+            && matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN)
+            && let Some(bkey) = keymap::local_brightness_key(sc)
+        {
+            super::ddc_brightness::adjust_step(if bkey.usage() == 0x6f { 8 } else { -8 });
+        }
         if prepared.is_none() {
             // 同鼠标钩子：重入时按键没经过截获就交给了系统（检测日志，不记键码）。
             let n = REENTERED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;

@@ -122,6 +122,18 @@ if (-not $SkipAudioService) {
     }
 }
 
+# 5b. Ensure Windows Cloud Files filter driver (cldflt) is running if available (used for instant cross-OS file drag/paste)
+$cldSvc = Get-Service -Name 'cldflt' -ErrorAction SilentlyContinue
+if ($cldSvc -and $cldSvc.Status -ne 'Running') {
+    try {
+        & sc.exe config cldflt start= system | Out-Null
+        Start-Service -Name 'cldflt' -ErrorAction Stop
+        Write-Host 'Started Cloud Files filter driver (cldflt) for cross-device file paste/drag.' -ForegroundColor Green
+    } catch {
+        Write-Host 'Note: cldflt driver not active on this volume; Oink will automatically use staged CF_HDROP fallback.' -ForegroundColor Yellow
+    }
+}
+
 # 6. Locate or download Oink MSI and verify SHA-256
 $targetMsi = $null
 if ($MsiPath -and (Test-Path -LiteralPath $MsiPath)) {

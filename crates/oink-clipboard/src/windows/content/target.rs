@@ -540,7 +540,7 @@ pub(crate) fn set_clipboard_guarded(
     let formats = super::super::formats();
     let with_files = !spec.files.is_empty();
     let cloud = spec.file_contents.as_ref().and_then(|contents| {
-        super::super::cloud::Offer::new(spec.files.clone(), contents.clone(), Some(&spec.inventory))
+        super::super::cloud::FileOffer::new(spec.files.clone(), contents.clone(), Some(&spec.inventory))
     });
     if with_files
         && cloud.is_none()

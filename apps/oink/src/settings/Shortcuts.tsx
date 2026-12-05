@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { VisuallyHidden, animate } from 'oink-ui';
 import type { Platform } from '../window/DesktopWindow';
-export type ShortcutId = 'openWindow' | 'keyboardRelease' | 'remoteWindowsLock' | 'microphoneMute' | 'recall' | 'pointerNext' | 'lock' | 'lockEscape' | 'pauseSelf' | 'pauseAll' | 'game' | `move:${string}`;
+export type ShortcutId = 'openWindow' | 'keyboardRelease' | 'remoteWindowsLock' | 'microphoneMute' | 'recall' | 'pointerNext' | 'lock' | 'lockEscape' | 'pauseSelf' | 'pauseAll' | 'game' | 'brightnessUp' | 'brightnessDown' | `move:${string}`;
 export interface ShortcutPref {
     on: boolean;
     keys: string;
@@ -62,6 +62,14 @@ export const SHORTCUTS: Array<{
     { id: 'pointerNext', get label() { return tr('切换指针位置'); },
       get desc() { return tr('把指针移动到在线列表中的下一台设备'); },
       get keywords() { return tr('光标 鼠标 下一台 切换 循环'); } },
+    { id: 'brightnessUp', only: 'win',
+      get label() { return tr('调高外接屏幕亮度'); },
+      get desc() { return tr('通过 DDC/CI 调高本机外接显示器的硬件背光亮度'); },
+      get keywords() { return tr('亮度 显示器 背光 ddc'); } },
+    { id: 'brightnessDown', only: 'win',
+      get label() { return tr('调低外接屏幕亮度'); },
+      get desc() { return tr('通过 DDC/CI 调低本机外接显示器的硬件背光亮度'); },
+      get keywords() { return tr('亮度 显示器 背光 ddc'); } },
 ];
 export const DEFAULT_SHORTCUTS: Record<ShortcutId, ShortcutPref> = {
     openWindow: { on: false, keys: 'Control+Alt+A' },
@@ -75,8 +83,10 @@ export const DEFAULT_SHORTCUTS: Record<ShortcutId, ShortcutPref> = {
     pauseSelf: { on: true, keys: 'Control+Alt+P' },
     pauseAll: { on: true, keys: 'Control+Alt+Shift+P' },
     game: { on: true, keys: 'Control+Alt+G' },
+    brightnessUp: { on: false, keys: 'Control+Alt+PageUp' },
+    brightnessDown: { on: false, keys: 'Control+Alt+PageDown' },
 };
-const actions = {open_window:'openWindow',lock_remote_windows:'remoteWindowsLock',toggle_microphone_mute:'microphoneMute',return_pointer_home:'recall',move_pointer_next:'pointerNext',lock_focus:'lock',lock_escape:'lockEscape',toggle_sharing:'pauseSelf',pause_all:'pauseAll',toggle_game_mode:'game'} as const;
+const actions = {open_window:'openWindow',lock_remote_windows:'remoteWindowsLock',toggle_microphone_mute:'microphoneMute',return_pointer_home:'recall',move_pointer_next:'pointerNext',lock_focus:'lock',lock_escape:'lockEscape',toggle_sharing:'pauseSelf',pause_all:'pauseAll',toggle_game_mode:'game',brightness_up:'brightnessUp',brightness_down:'brightnessDown'} as const;
 export function shortcutId(h: import('../api/types').Hotkey): ShortcutId | undefined {
     return h.action === 'move_pointer_to' && h.device ? `move:${h.device}` : actions[h.action as keyof typeof actions];
 }

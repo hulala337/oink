@@ -114,6 +114,8 @@ impl Node {
                 let mut volume_probe_attached = false;
                 let mut last_pointer = None;
                 let mut last_capture_application = None;
+                let mut last_foreground_exe: Option<(u64, Option<String>)> = None;
+                let mut last_app_focus_locked = false;
                 let mut last_session = None;
                 let mut unlock_edge = crate::auto_unlock::sync::UnlockEdge::default();
                 let mut display_revision = 0;
@@ -346,6 +348,23 @@ impl Node {
                     let status = input.status();
                     let scope = status.focus_info.as_ref().map(|f| (f.epoch, f.holder));
                     let raw = backend.pointer_capture_sample();
+                    let fg_exe = raw.and_then(|s| {
+                        if let Some((hwnd, cached)) = &last_foreground_exe
+                            && *hwnd == s.foreground
+                        {
+                            return cached.clone();
+                        }
+                        let name = backend.foreground_process_name(s.foreground);
+                        last_foreground_exe = Some((s.foreground, name.clone()));
+                        name
+                    });
+                    let app_locked = fg_exe
+                        .as_deref()
+                        .is_some_and(|exe| node.settings().routing.matches_auto_lock_process(exe));
+                    if app_locked != last_app_focus_locked {
+                        input.send(InputCommand::AppFocusLock(app_locked));
+                        last_app_focus_locked = app_locked;
+                    }
                     let eligible = status.pointer_focus
                         && !status.paused
                         && status

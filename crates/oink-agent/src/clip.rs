@@ -525,6 +525,25 @@ impl Task {
             return;
         }
         self.observed = count;
+        if captured.snapshot.sensitivity == oink_foundation::clipboard::Sensitivity::Concealed
+            && self.settings().ignore_concealed
+        {
+            self.fault = None;
+            self.copy_report = None;
+            self.native_source = None;
+            self.ordering.revoke_local();
+            self.streams.set_offer(None);
+            if let Some(provider) = &captured.content {
+                self.record(
+                    self.me,
+                    &provider.inventory(),
+                    ClipOutcome::Skipped {
+                        reason: "隐私内容已跳过同步".into(),
+                    },
+                );
+            }
+            return;
+        }
         let Some(provider) = captured.content else {
             self.capture_discard(D::MissingProvider, count);
             self.fault = Some(dto::ResourceFaultCode::Unsupported);

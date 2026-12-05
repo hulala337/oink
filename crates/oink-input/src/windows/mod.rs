@@ -15,6 +15,7 @@
 
 mod credential_focus;
 mod cursor;
+mod ddc_brightness;
 mod dpi;
 mod hook;
 mod inject;
@@ -729,6 +730,38 @@ impl InputBackend for WinInput {
         pointer_capture::sample()
     }
 
+    fn foreground_process_name(&self, foreground: u64) -> Option<String> {
+        foreground_exe_name(foreground)
+    }
+
+    fn set_ddc_brightness(&self, enabled: bool) {
+        ddc_brightness::set_enabled(enabled);
+    }
+
+    fn adjust_display_brightness(&self, delta_percent: i8) {
+        ddc_brightness::adjust_step(delta_percent);
+    }
+
+    fn edge_resistance_regions(
+        &self,
+        displays: &[oink_foundation::display::DisplayInfo],
+    ) -> Vec<oink_foundation::input::EdgeResistanceRegion> {
+        use oink_foundation::input::{EdgeResistanceRegion, ScreenCorner};
+        displays
+            .iter()
+            .map(|d| EdgeResistanceRegion {
+                display: d.key.clone(),
+                edges: Vec::new(),
+                corners: vec![
+                    ScreenCorner::TopLeft,
+                    ScreenCorner::TopRight,
+                    ScreenCorner::BottomLeft,
+                    ScreenCorner::BottomRight,
+                ],
+            })
+            .collect()
+    }
+
     fn cursor_injection_target(&self, event: &InjectEvent) -> Option<(Point, f64)> {
         let (InjectEvent::MoveTo { pos } | InjectEvent::MoveToWithDelta { pos, .. }) = event else {
             return None;
@@ -819,4 +852,46 @@ fn session_locked() -> SessionLockObservation {
         state: result,
         error_code: None,
     }
+}
+
+fn foreground_exe_name(foreground: u64) -> Option<String> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows::{
+        Win32::{
+            Foundation::{HANDLE, HWND},
+            System::Threading::{
+                OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+            },
+            UI::WindowsAndMessaging::GetWindowThreadProcessId,
+        },
+        core::PWSTR,
+    };
+    if foreground == 0 {
+        return None;
+    }
+    let hwnd = HWND(foreground as usize as *mut std::ffi::c_void);
+    let mut pid = 0u32;
+    // SAFETY: read-only window thread/process lookup into stack u32.
+    if unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) } == 0 || pid == 0 {
+        return None;
+    }
+    // SAFETY: read-only process handle closed via OwnedHandle on all paths.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    // SAFETY: OpenProcess returned a newly owned valid handle.
+    let process = unsafe { OwnedHandle::from_raw_handle(process.0) };
+    let mut image = [0u16; 1024];
+    let mut len = image.len() as u32;
+    // SAFETY: owned process handle and writable UTF-16 buffer.
+    unsafe {
+        QueryFullProcessImageNameW(
+            HANDLE(process.as_raw_handle()),
+            PROCESS_NAME_WIN32,
+            PWSTR(image.as_mut_ptr()),
+            &mut len,
+        )
+    }
+    .ok()?;
+    let full = String::from_utf16_lossy(&image[..len as usize]);
+    let name = full.rsplit(['\\', '/']).next()?.trim();
+    (!name.is_empty()).then(|| name.to_ascii_lowercase())
 }

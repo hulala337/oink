@@ -1,12 +1,23 @@
 //! A peer's directory view. Root selections are never filtered.
 use super::*;
 
-pub(super) fn hidden(nodes: &BTreeMap<u64, Node>, mut id: u64) -> bool {
+pub(super) fn is_win_junk(name: &str) -> bool {
+    name.eq_ignore_ascii_case("Thumbs.db")
+        || name.eq_ignore_ascii_case("ehthumbs.db")
+        || name.eq_ignore_ascii_case("ehthumbs_vista.db")
+        || name.eq_ignore_ascii_case("desktop.ini")
+        || (name.starts_with("~$") && name.len() > 2)
+        || (name.starts_with("~WRL") && name.len() > 8 && name[name.len() - 4..].eq_ignore_ascii_case(".tmp"))
+}
+
+pub(super) fn hidden(nodes: &BTreeMap<u64, Node>, mut id: u64, omit_ds_store: bool, omit_win_junk: bool) -> bool {
     while let Some(node) = nodes.get(&id) {
         let Some(parent) = node.entry.parent else {
             return false;
         };
-        if node.entry.name == ".DS_Store" {
+        if (omit_ds_store && node.entry.name == ".DS_Store")
+            || (omit_win_junk && is_win_junk(&node.entry.name))
+        {
             return true;
         }
         id = parent.0;
@@ -33,7 +44,7 @@ pub(super) fn page_with_links(
     entries: &[FileNode],
     cursor: Option<DirectoryCursor>,
 ) -> io::Result<DirectoryPage> {
-    page_for(omit, links, true, id, version, entries, cursor)
+    page_for(omit, false, links, true, id, version, entries, cursor)
 }
 pub(super) fn project(mut entry: FileNode, exec: bool) -> FileNode {
     if !exec {
@@ -43,6 +54,7 @@ pub(super) fn project(mut entry: FileNode, exec: bool) -> FileNode {
 }
 pub(super) fn page_for(
     omit: bool,
+    omit_win_junk: bool,
     links: bool,
     exec: bool,
     id: NodeId,
@@ -54,7 +66,11 @@ pub(super) fn page_for(
     // page or change the source metadata version just because an entry is hidden.
     let entries: Vec<_> = entries
         .iter()
-        .filter(|entry| (!omit || entry.name != ".DS_Store") && (links || entry.kind.symlink_target().is_none()))
+        .filter(|entry| {
+            (!omit || entry.name != ".DS_Store")
+                && (!omit_win_junk || !is_win_junk(&entry.name))
+                && (links || entry.kind.symlink_target().is_none())
+        })
         .cloned()
         .map(|entry| project(entry, exec))
         .collect();

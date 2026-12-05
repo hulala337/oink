@@ -143,6 +143,8 @@ export const SECTIONS: SectionMeta[] = [
                     return tr('其他设备控制本机时，指针移动速度的倍率');
                 }, get keywords() { return tr('鼠标 速度 灵敏度 加速'); } },
             { id: 'screenPointerGains', get label() { return tr('每屏远程指针速度'); }, get desc() { return tr('仅在其他设备控制这块屏幕时生效，与上方增益相乘；1 倍保持当前速度，不影响本机鼠标或触摸板'); }, get keywords() { return tr('鼠标 速度 灵敏度 加速'); } },
+            { id: 'cornerResistance', only: 'win', get label() { return tr('屏幕四角防误穿屏'); }, get desc() { return tr('在屏幕四个角落增加边缘阻尼，避免点击右上角关闭按钮或左下角开始菜单时误滑入其他设备'); }, get keywords() { return tr('四角 角落 边缘 阻尼 防误触 关闭按钮'); } },
+            { id: 'ddcBrightness', only: 'win', get label() { return tr('外接显示器硬件亮度调节'); }, get desc() { return tr('支持通过亮度键或亮度快捷键（DDC/CI）调节本机外接显示器背光亮度'); }, get keywords() { return tr('亮度 显示器 背光 ddc'); } },
         ],
     },
     {
@@ -157,6 +159,9 @@ export const SECTIONS: SectionMeta[] = [
                 desc: (p) => (p === 'mac' ? tr('用这台 Mac 的键盘控制 Windows 设备时，修饰键怎么对应') : tr('用这台电脑的键盘控制 Mac 时，修饰键怎么对应')),
                 get keywords() { return tr('键盘 修饰键 快捷键 command option control ctrl alt win caps lock 大写 中英 输入法 映射'); },
             },
+            { id: 'smartWindowSwitch', only: 'win', get label() { return tr('跨系统窗口切换自适应'); }, get desc() { return tr('控制 Mac 时按 Alt+Tab 自动转为 Command+Tab 切换应用窗口'); }, get keywords() { return tr('窗口切换 alt tab command 应用切换'); } },
+            { id: 'autoLockApps', only: 'win', get label() { return tr('特定前台应用自动锁定指针'); }, get desc() { return tr('远程桌面、虚拟机等应用处于前台时自动锁定指针在本机，按住锁定逃脱键可临时移出'); }, get keywords() { return tr('远程桌面 虚拟机 mstsc 自动锁定 不穿屏'); } },
+            { id: 'autoLockProcesses', only: 'win', parent: 'autoLockApps', get label() { return tr('自动锁定进程名单'); }, get desc() { return tr('多个进程文件名用英文逗号分隔，例如 mstsc.exe, vmconnect.exe'); }, get keywords() { return tr('远程桌面 虚拟机 mstsc 自动锁定 不穿屏'); } },
             { id: 'takeForegroundOnLeave', only: 'win', get label() { return tr('指针离开时接管前台'); }, get desc() { return tr('指针离开本机时，接管前台应用，避免本机运行读取物理按键的应用时，按键同时在两边生效。若部分应用在指针离开后行为异常，可关闭此开关。'); }, get keywords() { return tr('前台 窗口 游戏 捕获 点击 按键 全屏'); } },
             { id: 'forwardInjectedInput', only: 'win', get label() { return tr('转发程序注入的输入'); }, get desc() { return tr('关闭时，用本机控制其它设备时，本机其它程序注入的输入不转发至被控设备'); }, get keywords() { return tr('程序 注入 输入 转发 模拟 自动化 宏 辅助功能 SendInput computer use'); } },
             { id: 'quickerCompat', only: 'win', get label() { return tr('Quicker 兼容模式'); }, get desc() { return tr('使本机被控制时 Quicker 能正常使用'); }, get keywords() { return tr('Quicker 轮盘 手势 兼容'); } },
@@ -195,12 +200,14 @@ export const SECTIONS: SectionMeta[] = [
             { id: 'clipReceive', get label() { return tr('接收其它设备复制的内容'); }, get desc() { return tr('在其它设备上复制的内容，可以在本机粘贴'); } },
             { id: 'clipSend', get label() { return tr('同步复制的内容给其它设备'); }, get desc() { return tr('本机复制的内容，可以在其它设备上粘贴'); } },
             { id: 'clipDedupe', get label() { return tr('剪贴板内容去重'); }, get desc() { return tr('连续复制相同内容时，只会同步一次，可避免与其它同步工具产生冲突'); }, get keywords() { return tr('去重 重复 同步工具 冲突 回环'); } },
+            { id: 'ignoreConcealed', get label() { return tr('不同步密码等隐私内容'); }, get desc() { return tr('忽略密码管理器标记为敏感的剪贴板内容，仅保留在本机'); }, get keywords() { return tr('隐私 密码 敏感 1password bitwarden keepass'); } },
             {id:'receivedFiles',get label(){return tr('收到的文件');},get desc(){return tr('从其它设备粘贴或拖拽到本机的文件');},get keywords(){return tr('收到 接收 文件 文件夹 粘贴 拖拽 管理 删除 空间 Finder Explorer');}},
             {id:'receivedCleanup',get label(){return tr('自动清理收到的文件');},get desc(){return tr('释放磁盘空间。仍在原设备上的文件可以再次下载，其他文件会被删除');},get keywords(){return tr('自动 清理 收到 文件 7天 30天 从不');}},
             { id: 'cache', get label() {
                     return tr('缓存文件');
                 }, get desc() { return tr('Oink 为传输临时保存的数据'); }, get keywords() { return tr('缓存 清理 空间 磁盘 cache 目录'); } },
             { id: 'removeDsStore', only: 'mac', get label() { return tr('自动移除 .DS_Store'); }, get desc() { return tr('在向其它操作系统设备复制或拖拽文件夹时，移除其中的 .DS_Store'); } },
+            { id: 'removeWinJunk', only: 'win', get label() { return tr('自动移除临时与系统文件'); }, get desc() { return tr('在向其它操作系统设备复制或拖拽文件夹时，自动忽略 Thumbs.db、desktop.ini 与 Office ~$ 临时文件'); } },
 
         ],
     },

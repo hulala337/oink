@@ -111,6 +111,16 @@ pub struct RoutingSettings {
     /// Windows device-local Quicker compatibility mode (default off): remote
     /// mouse button injection carries dwExtraInfo 0. Never published to peers.
     pub quicker_compat: bool,
+    /// Windows local preference: apply edge damping on display corners (Close button, Start menu, Show Desktop).
+    pub windows_corner_resistance: bool,
+    /// Cross-OS window-switcher chord adaptation (Windows Alt+Tab <-> Mac Cmd+Tab).
+    pub smart_window_switch: bool,
+    /// Windows local preference: adjust external monitor backlight via DDC/CI on brightness keys.
+    pub ddc_brightness: bool,
+    /// Windows local preference: automatically lock pointer focus when specific foreground processes are active.
+    pub auto_lock_apps: bool,
+    /// Comma-separated process executable names (case-insensitive) for `auto_lock_apps`.
+    pub auto_lock_processes: String,
     /// Runtime projection of this device owner's persistent game preference.
     #[serde(skip)]
     pub game_mode_preference: crate::GameMode,
@@ -161,6 +171,11 @@ impl Default for RoutingSettings {
             forward_injected_input: true,
             take_foreground_on_leave: false,
             quicker_compat: false,
+            windows_corner_resistance: true,
+            smart_window_switch: true,
+            ddc_brightness: true,
+            auto_lock_apps: true,
+            auto_lock_processes: default_auto_lock_processes(),
             game_mode_preference: crate::GameMode::Auto,
             return_pointer_on_display_sleep: true,
             wake_displays_on_input: true,
@@ -213,6 +228,37 @@ impl RoutingSettings {
     pub(crate) fn edge_damping_profile(&self) -> crate::damping::DampingProfile {
         self.damping.platform_profile
     }
+
+    pub fn matches_auto_lock_process(&self, process_name: &str) -> bool {
+        if !self.auto_lock_apps {
+            return false;
+        }
+        let candidate = process_name.trim();
+        if candidate.is_empty() {
+            return false;
+        }
+        self.auto_lock_processes
+            .split([',', ';', '\n'])
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .any(|entry| {
+                entry.eq_ignore_ascii_case(candidate)
+                    || entry
+                        .strip_suffix(".exe")
+                        .or_else(|| entry.strip_suffix(".EXE"))
+                        .is_some_and(|stem| {
+                            candidate
+                                .strip_suffix(".exe")
+                                .or_else(|| candidate.strip_suffix(".EXE"))
+                                .unwrap_or(candidate)
+                                .eq_ignore_ascii_case(stem)
+                        })
+            })
+    }
+}
+
+pub fn default_auto_lock_processes() -> String {
+    "mstsc.exe, vmconnect.exe, vmware-vmx.exe, vmware.exe, VirtualBoxVM.exe".to_string()
 }
 
 #[cfg(test)]

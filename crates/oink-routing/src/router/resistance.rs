@@ -52,7 +52,9 @@ impl Router {
             }
         }
         (target.is_some_and(|screen| screen != &p.screen && self.protected_entry(screen))
-            || (self.cfg.os == Os::MacOS && self.reserved_edge(p, n)))
+            || ((self.cfg.os == Os::MacOS
+                || (self.cfg.os == Os::Windows && self.cfg.settings.windows_corner_resistance))
+                && self.reserved_edge(p, n)))
         .then(|| (None, self.cfg.settings.edge_damping_profile()))
     }
 
@@ -68,7 +70,14 @@ impl Router {
         let Some((b, k)) = self.resistance_geometry(p, (n.1, n.0)) else {
             return false;
         };
-        let fraction = nonnegative(self.cfg.settings.edge_resistance_corner_fraction, 0.005);
+        let base_fraction = nonnegative(self.cfg.settings.edge_resistance_corner_fraction, 0.005);
+        // Windows caption Close/Maximize buttons (46x32 px) and Start/Show-Desktop corners (~48 px)
+        // span ~2.5% of a desktop display diagonal (~55 px on 1080p), wider than macOS Hot Corners.
+        let fraction = if self.cfg.os == Os::Windows {
+            base_fraction.max(0.025)
+        } else {
+            base_fraction
+        };
         region.corners.iter().any(|corner| {
             let distance = match (edge, corner) {
                 (ScreenEdge::Left | ScreenEdge::Right, ScreenCorner::TopLeft | ScreenCorner::TopRight)

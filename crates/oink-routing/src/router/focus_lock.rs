@@ -22,10 +22,13 @@ impl Router {
     pub fn locked(&self) -> bool {
         self.locked_device().is_some()
     }
-    /// Manual focus pin and game capture use the same edge/handoff gate. Game
-    /// capture additionally selects relative input; manual unlock doesn't turn it off.
+    /// Manual focus pin, foreground-app auto pin, and game capture use the same edge/handoff gate.
+    /// Game capture additionally selects relative input; manual unlock doesn't turn it off.
     pub(super) fn focus_pinned(&self) -> bool {
-        self.locked() || self.game_mode().active
+        self.locked() || (self.app_focus_locked && self.holder == self.me()) || self.game_mode().active
+    }
+    pub fn set_app_focus_locked(&mut self, locked: bool) {
+        self.app_focus_locked = locked;
     }
     pub fn set_locked(&mut self, locked: bool) {
         self.request_focus_lock(Some(locked));

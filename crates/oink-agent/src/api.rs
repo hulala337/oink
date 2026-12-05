@@ -940,6 +940,10 @@ pub enum HotkeyAction {
     LockRemoteWindows,
     /// Move the pointer to the online device after the focus device, in group order.
     MovePointerNext,
+    /// Windows local external monitor DDC/CI brightness up.
+    BrightnessUp,
+    /// Windows local external monitor DDC/CI brightness down.
+    BrightnessDown,
 }
 
 impl HotkeyAction {
@@ -957,6 +961,8 @@ impl HotkeyAction {
         HotkeyAction::LockEscape,
         HotkeyAction::LockRemoteWindows,
         HotkeyAction::MovePointerNext,
+        HotkeyAction::BrightnessUp,
+        HotkeyAction::BrightnessDown,
     ];
 
     /// 序列化时的名字（`"lock_focus"` 等），也是路由 `StatusEvent::Hotkey::action` 的写法。
@@ -974,6 +980,8 @@ impl HotkeyAction {
             HotkeyAction::LockEscape => "lock_escape",
             HotkeyAction::LockRemoteWindows => "lock_remote_windows",
             HotkeyAction::MovePointerNext => "move_pointer_next",
+            HotkeyAction::BrightnessUp => "brightness_up",
+            HotkeyAction::BrightnessDown => "brightness_down",
         }
     }
 
@@ -1057,6 +1065,21 @@ pub struct InputSettings {
     /// Windows device-local Quicker compatibility mode, default off. Never replicated.
     #[serde(default)]
     pub quicker_compat: bool,
+    /// Windows local display corner resistance, default on. Never replicated.
+    #[serde(default = "default_true")]
+    pub windows_corner_resistance: bool,
+    /// Cross-OS Alt+Tab <-> Cmd+Tab window switcher adaptation, default on. Never replicated.
+    #[serde(default = "default_true")]
+    pub smart_window_switch: bool,
+    /// Windows external monitor DDC/CI brightness control, default on. Never replicated.
+    #[serde(default = "default_true")]
+    pub ddc_brightness: bool,
+    /// Windows automatic foreground-process pointer lock, default on. Never replicated.
+    #[serde(default = "default_true")]
+    pub auto_lock_apps: bool,
+    /// Comma-separated process executable names for `auto_lock_apps`.
+    #[serde(default = "oink_routing::config::default_auto_lock_processes")]
+    pub auto_lock_processes: String,
     /// Physical source preference, persisted only by this device.
     #[serde(default = "default_true")]
     pub forward_wheel_by_lines: bool,
@@ -1131,6 +1154,8 @@ pub struct ClipboardSettings {
     pub receive: bool,
     pub send: bool,
     pub remove_ds_store: bool,
+    pub remove_win_junk: bool,
+    pub ignore_concealed: bool,
     pub dedupe: bool,
 }
 impl Default for ClipboardSettings {
@@ -1144,6 +1169,8 @@ impl From<oink_clipboard::policy::Settings> for ClipboardSettings {
             receive: settings.receive,
             send: settings.send,
             remove_ds_store: settings.remove_ds_store,
+            remove_win_junk: settings.remove_win_junk,
+            ignore_concealed: settings.ignore_concealed,
             dedupe: settings.dedupe,
         }
     }
@@ -1154,6 +1181,8 @@ impl From<ClipboardSettings> for oink_clipboard::policy::Settings {
             receive: settings.receive,
             send: settings.send,
             remove_ds_store: settings.remove_ds_store,
+            remove_win_junk: settings.remove_win_junk,
+            ignore_concealed: settings.ignore_concealed,
             dedupe: settings.dedupe,
         }
     }
@@ -1161,7 +1190,7 @@ impl From<ClipboardSettings> for oink_clipboard::policy::Settings {
 impl Serialize for ClipboardSettings {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut fields = serializer.serialize_struct("ClipboardSettings", 9)?;
+        let mut fields = serializer.serialize_struct("ClipboardSettings", 11)?;
         fields.serialize_field("receive", &self.receive)?;
         fields.serialize_field("send", &self.send)?;
         fields.serialize_field("text", &true)?;
@@ -1170,6 +1199,8 @@ impl Serialize for ClipboardSettings {
         fields.serialize_field("files", &true)?;
         fields.serialize_field("custom", &true)?;
         fields.serialize_field("remove_ds_store", &self.remove_ds_store)?;
+        fields.serialize_field("remove_win_junk", &self.remove_win_junk)?;
+        fields.serialize_field("ignore_concealed", &self.ignore_concealed)?;
         fields.serialize_field("dedupe", &self.dedupe)?;
         fields.end()
     }
@@ -3199,6 +3230,11 @@ fn test_input_settings() -> InputSettings {
         forward_injected_input: true,
         take_foreground_on_leave: false,
         quicker_compat: false,
+        windows_corner_resistance: true,
+        smart_window_switch: true,
+        ddc_brightness: true,
+        auto_lock_apps: true,
+        auto_lock_processes: oink_routing::config::default_auto_lock_processes(),
         forward_wheel_by_lines: true,
         sync_unlock_others: false,
         emergency_hold_ms: 5000,
