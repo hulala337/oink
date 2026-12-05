@@ -52,7 +52,8 @@ impl SourceGrants {
         state.sent.insert((token, node));
         let grant = Self::admitted(&state, peer, token)?;
         let complete = grant.nodes.values().filter(|entry| entry.root == root).all(|entry| {
-            (grant.omit_ds_store && file_filter::hidden(&grant.nodes, entry.entry.id.0))
+            ((grant.omit_ds_store || grant.omit_win_junk)
+                && file_filter::hidden(&grant.nodes, entry.entry.id.0, grant.omit_ds_store, grant.omit_win_junk))
                 || entry.entry.kind.symlink_target().is_some()
                 || state.sent.contains(&(token, entry.entry.id))
         });

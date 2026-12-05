@@ -490,6 +490,13 @@ jobs:
 
           Please inspect the run logs (e.g., if upstream introduced a structural conflict outside fork-managed files)."
 
+          echo "$BODY" >> "$GITHUB_STEP_SUMMARY"
+          HAS_ISSUES="$(gh api "repos/${GITHUB_REPOSITORY}" --jq '.has_issues' 2>/dev/null || echo 'false')"
+          if [[ "$HAS_ISSUES" != "true" ]]; then
+            echo "::warning::Issues are disabled on ${GITHUB_REPOSITORY}; alert recorded in workflow summary."
+            exit 0
+          fi
+
           EXISTING="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"[Auto-Sync Alert]\"" --json number --jq '.[0].number // empty')"
           if [[ -n "$EXISTING" ]]; then
             gh issue comment "$EXISTING" --repo "$GITHUB_REPOSITORY" --body "$BODY"
