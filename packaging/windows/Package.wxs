@@ -54,7 +54,11 @@
       <RegistrySearch Id="WindowsBuild" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion"
                       Name="CurrentBuildNumber" Type="raw" Bitness="always64" />
     </Property>
-    <Launch Condition="Installed OR (VersionNT64 AND WINDOWSBUILD &gt;= $(var.MinimumWindowsBuild))" Message="Windows 10 version 1809 (build 17763) or later, or Windows 11 x64 is required." />
+    <Property Id="INSTALLATIONTYPE">
+      <RegistrySearch Id="InstallationType" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+                      Name="InstallationType" Type="raw" Bitness="always64" />
+    </Property>
+    <Launch Condition="Installed OR (VersionNT64 AND WINDOWSBUILD &gt;= $(var.MinimumWindowsBuild) AND INSTALLATIONTYPE &lt;&gt; &quot;Server Core&quot;)" Message="Windows 10 version 1809 (build $(var.MinimumWindowsBuild)) or later, Windows 11, or Windows Server 2019+ (Desktop Experience) x64 is required." />
     <!-- A per-machine product needs the machine-wide Evergreen Runtime so every
          user session can open the UI. Do not silently download during install. -->
     <Property Id="WEBVIEW2RUNTIME">
@@ -63,7 +67,7 @@
                       Name="pv" Type="raw" />
     </Property>
     <Launch Condition="Installed OR (WEBVIEW2RUNTIME AND WEBVIEW2RUNTIME &lt;&gt; &quot;0.0.0.0&quot;)"
-            Message="Install the Microsoft Edge WebView2 Evergreen Runtime for all users, then run Oink Setup again: https://developer.microsoft.com/microsoft-edge/webview2/" />
+            Message="Install the Microsoft Edge WebView2 Evergreen Runtime for all users, then run Oink Setup again: https://developer.microsoft.com/microsoft-edge/webview2/ (Windows Server and Windows 10 LTSC do not include it by default.)" />
     <Property Id="ARPNOMODIFY" Value="1" />
     <Property Id="ARPCOMMENTS" Value="Uninstalling removes Oink and its local user data." />
     <!-- Start maps a real shortcut target to its removable ARP product. Set the

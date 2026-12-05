@@ -5,18 +5,48 @@
 //! `SetThreadDpiAwarenessContext` 切到 PMv2，结果仍是物理像素。
 
 use windows::Win32::Foundation::HANDLE;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::UI::HiDpi::{
     AreDpiAwarenessContextsEqual, DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-    GetDpiAwarenessContextForProcess, SetProcessDpiAwarenessContext, SetThreadDpiAwarenessContext,
+    GetThreadDpiAwarenessContext, SetProcessDpiAwarenessContext, SetThreadDpiAwarenessContext,
 };
+use windows::core::{s, w};
+
+type GetProcessDpiContext = unsafe extern "system" fn(HANDLE) -> DPI_AWARENESS_CONTEXT;
+
+/// 动态解析 `GetDpiAwarenessContextForProcess`（Windows 10 1903 / build 18362 新增）。
+/// Windows Server 2019 / Windows 10 1809（build 17763）的 `user32.dll` 无此导出，
+/// 动态解析可避免静态导入表在 17763 加载阶段直接报错「无法定位程序输入点」。
+unsafe fn process_dpi_awareness_context() -> Option<DPI_AWARENESS_CONTEXT> {
+    // SAFETY: `user32.dll` 随进程常驻，导出签名与 Win32 C ABI 完全一致。
+    unsafe {
+        let user32 = GetModuleHandleW(w!("user32.dll")).ok()?;
+        let proc = GetProcAddress(user32, s!("GetDpiAwarenessContextForProcess"))?;
+        let get_for_process: GetProcessDpiContext = std::mem::transmute(proc);
+        Some(get_for_process(HANDLE::default()))
+    }
+}
+
+unsafe fn is_process_per_monitor_v2(set_succeeded: bool) -> bool {
+    // SAFETY: 调用方保证处于本进程有效线程上下文。
+    unsafe {
+        let Some(current) = process_dpi_awareness_context() else {
+            if set_succeeded {
+                return true;
+            }
+            let thread = GetThreadDpiAwarenessContext();
+            return AreDpiAwarenessContextsEqual(thread, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).as_bool();
+        };
+        AreDpiAwarenessContextsEqual(current, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).as_bool()
+    }
+}
 
 /// 把进程设为 PMv2。已经是 PMv2 时返回 `Ok`；设成了别的模式时返回说明。
 pub(crate) fn ensure_process_per_monitor_v2() -> Result<(), String> {
     // SAFETY: 只传入系统预定义的 DPI 上下文常量。
     unsafe {
         let set = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let current = GetDpiAwarenessContextForProcess(HANDLE::default());
-        if AreDpiAwarenessContextsEqual(current, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).as_bool() {
+        if is_process_per_monitor_v2(set.is_ok()) {
             return Ok(());
         }
         Err(match set {

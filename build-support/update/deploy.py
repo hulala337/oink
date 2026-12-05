@@ -14,7 +14,11 @@ STATE = Path('feed-state')
 NEXT = Path('next-state')
 # Every configured v2 source needs a deploy (and rollback) target here and in
 # deploy-feed.yml. The first source is the Pages site this workflow deploys.
-DEPLOY_TARGETS = {'https://updates.oink.hachiwii.com': 'github-pages'}
+DEPLOY_TARGETS = {
+    'https://updates.oink.hachiwii.com': 'github-pages',
+    'https://raw.githubusercontent.com/hulala337/oink/update-feed-state/site': 'git-branch',
+    'https://hulala337.github.io/oink': 'github-pages',
+}
 
 
 def git(*args):

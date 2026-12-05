@@ -1,0 +1,410 @@
+name: Sync Upstream & Build Windows Server 2019 MSI
+
+# Automatically syncs upstream oinkvm/oink, re-applies/verifies Windows Server
+# 2019 (build 17763) compatibility, builds the per-machine x64 MSI installer,
+# publishes GitHub Releases on this fork, and updates/renews the signed online
+# auto-update feed on the `update-feed-state` branch.
+
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+    inputs:
+      force_rebuild:
+        description: 'Force building and publishing a new MSI release even if upstream has not changed'
+        type: boolean
+        default: false
+      sync_upstream:
+        description: 'Fetch and merge latest upstream oinkvm/oink main before building'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: server2019-sync-and-build
+  cancel-in-progress: false
+
+env:
+  CARGO_INCREMENTAL: '0'
+  PYTHONUTF8: '1'
+  CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+
+jobs:
+  sync-check:
+    if: github.repository != 'oinkvm/oink'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      should_build: ${{ steps.plan.outputs.should_build }}
+      head_sha: ${{ steps.plan.outputs.head_sha }}
+      upstream_sha: ${{ steps.plan.outputs.upstream_sha }}
+      version: ${{ steps.plan.outputs.version }}
+      sequence: ${{ steps.plan.outputs.sequence }}
+      release_tag: ${{ steps.plan.outputs.release_tag }}
+      channel: ${{ steps.plan.outputs.channel }}
+      rust_version: ${{ steps.plan.outputs.rust_version }}
+      node_version: ${{ steps.plan.outputs.node_version }}
+      npm_version: ${{ steps.plan.outputs.npm_version }}
+    steps:
+      - name: Check out fork default branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Sync upstream oinkvm/oink and plan release
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild && 'true' || 'false' }}
+          SYNC_UPSTREAM: ${{ (github.event_name == 'schedule' || inputs.sync_upstream != false) && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          cp packaging/update-trust.json "$RUNNER_TEMP/fork-update-trust.json"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream https://github.com/oinkvm/oink.git 2>/dev/null || true
+          git fetch upstream main --tags
+          UPSTREAM_SHA="$(git rev-parse upstream/main)"
+          UPSTREAM_SYNCED="false"
+
+          if [[ "$SYNC_UPSTREAM" == "true" ]] && ! git merge-base --is-ancestor "$UPSTREAM_SHA" HEAD; then
+            echo "New upstream commits detected on oinkvm/oink ($UPSTREAM_SHA); merging..."
+            if ! git merge --no-commit --no-ff upstream/main; then
+              echo "Resolving conflicts in fork-managed files..."
+              CONFLICTS="$(git diff --name-only --diff-filter=U)"
+              echo "$CONFLICTS"
+              MANAGED_REGEX='^(README(\.[A-Za-z-]+)?\.md|packaging/identity\.json|packaging/update-trust\.json|packaging/windows/Package\.wxs|packaging/windows/CloudFilesCleanup\.h|crates/oink-display/src/windows/dpi\.rs|crates/oink-input/src/windows/dpi\.rs|crates/oink-update/src/trust\.rs|build-support/update/feed\.py|build-support/update/deploy\.py|packaging/tests/test_feed_v2\.py)$'
+              while IFS= read -r file; do
+                [[ -z "$file" ]] && continue
+                if [[ "$file" =~ $MANAGED_REGEX ]]; then
+                  git checkout --theirs -- "$file"
+                  git add -- "$file"
+                else
+                  echo "::error::Unexpected merge conflict in $file; aborting automatic merge."
+                  git merge --abort
+                  exit 1
+                fi
+              done <<< "$CONFLICTS"
+            fi
+
+            python3 tools/apply-server2019-compat.py --trust-snapshot "$RUNNER_TEMP/fork-update-trust.json"
+            git add -A
+            if ! git diff --cached --quiet; then
+              git commit -m "chore(sync): merge upstream oinkvm/oink (${UPSTREAM_SHA:0:8}) with Server 2019 support"
+              git push origin "HEAD:${GITHUB_REF_NAME}"
+              UPSTREAM_SYNCED="true"
+            fi
+          else
+            python3 tools/apply-server2019-compat.py --verify-only
+          fi
+
+          HEAD_SHA="$(git rev-parse HEAD)"
+
+          python3 - <<'PY'
+          import json, os, pathlib, re, subprocess, tomllib
+
+          head_sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+          upstream_sha = subprocess.check_output(['git', 'rev-parse', 'upstream/main'], text=True).strip()
+          identity = json.loads(pathlib.Path('packaging/identity.json').read_text(encoding='utf-8'))
+          version = identity['version']
+          channel = 'beta' if '-' in version else 'stable'
+
+          rust_toml = tomllib.loads(pathlib.Path('rust-toolchain.toml').read_text(encoding='utf-8'))
+          rust_version = rust_toml['toolchain']['channel']
+          node_version = pathlib.Path('.node-version').read_text(encoding='utf-8').strip()
+          pkg_json = json.loads(pathlib.Path('package.json').read_text(encoding='utf-8'))
+          npm_version = pkg_json['packageManager'].split('@', 1)[1]
+
+          repo = os.environ['GITHUB_REPOSITORY']
+          raw = subprocess.check_output(['gh', 'api', f'repos/{repo}/releases?per_page=50'], text=True)
+          releases = json.loads(raw)
+
+          tag_re = re.compile(r'^v' + re.escape(version) + r'-server2019\.([1-9][0-9]{0,2})$')
+          max_seq = 0
+          already_built_upstream = False
+          for rel in releases:
+              if rel.get('draft'):
+                  continue
+              m = tag_re.match(rel.get('tag_name', ''))
+              if m:
+                  max_seq = max(max_seq, int(m.group(1)))
+                  body = rel.get('body') or ''
+                  if head_sha in body or upstream_sha in body:
+                      already_built_upstream = True
+
+          force = os.environ.get('FORCE_REBUILD') == 'true'
+          should_build = force or (max_seq == 0) or (not already_built_upstream)
+          next_seq = max_seq + 1
+          if next_seq > 999:
+              raise SystemExit('Exceeded maximum build sequence 999 for version ' + version)
+
+          release_tag = f'v{version}-server2019.{next_seq}'
+          out_path = pathlib.Path(os.environ['GITHUB_OUTPUT'])
+          with out_path.open('a', encoding='utf-8') as f:
+              f.write(f'should_build={str(should_build).lower()}\n')
+              f.write(f'head_sha={head_sha}\n')
+              f.write(f'upstream_sha={upstream_sha}\n')
+              f.write(f'version={version}\n')
+              f.write(f'sequence={next_seq}\n')
+              f.write(f'release_tag={release_tag}\n')
+              f.write(f'channel={channel}\n')
+              f.write(f'rust_version={rust_version}\n')
+              f.write(f'node_version={node_version}\n')
+              f.write(f'npm_version={npm_version}\n')
+          print(f'Plan: version={version}, sequence={next_seq}, tag={release_tag}, should_build={should_build}')
+          PY
+
+      - name: Renew signed update manifests when no new MSI build is needed
+        if: steps.plan.outputs.should_build != 'true'
+        env:
+          WINDOWS_UPDATE_ED25519_PEM_WIN_2026_01: ${{ secrets.WINDOWS_UPDATE_ED25519_PEM_WIN_2026_01 }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${WINDOWS_UPDATE_ED25519_PEM_WIN_2026_01:-}" ]]; then
+            echo "WINDOWS_UPDATE_ED25519_PEM_WIN_2026_01 secret not set; skipping manifest renewal."
+            exit 0
+          fi
+          if git ls-remote --exit-code --heads origin update-feed-state >/dev/null 2>&1; then
+            git worktree add "$RUNNER_TEMP/feed-state" origin/update-feed-state
+            git -C "$RUNNER_TEMP/feed-state" checkout -B update-feed-state origin/update-feed-state
+            python3 tools/fork_update_feed.py renew --state "$RUNNER_TEMP/feed-state"
+            git -C "$RUNNER_TEMP/feed-state" add -A
+            if ! git -C "$RUNNER_TEMP/feed-state" diff --cached --quiet; then
+              git -C "$RUNNER_TEMP/feed-state" config user.name "github-actions[bot]"
+              git -C "$RUNNER_TEMP/feed-state" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git -C "$RUNNER_TEMP/feed-state" commit -m "chore(feed): renew signed Windows update manifests"
+              git -C "$RUNNER_TEMP/feed-state" push origin update-feed-state
+            fi
+          fi
+
+  build-and-publish:
+    needs: sync-check
+    if: needs.sync-check.outputs.should_build == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 150
+    env:
+      CARGO_BUILD_JOBS: '4'
+      DOTNET_ROLL_FORWARD: LatestMajor
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - name: Check out synced commit
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.sync-check.outputs.head_sha }}
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Install pinned Rust toolchain (${{ needs.sync-check.outputs.rust_version }})
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ needs.sync-check.outputs.rust_version }}
+          components: rustfmt, clippy
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: server2019-msi-x86_64-pc-windows-msvc
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up pinned Node (${{ needs.sync-check.outputs.node_version }})
+        uses: actions/setup-node@v5
+        with:
+          node-version: ${{ needs.sync-check.outputs.node_version }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Cache cargo-about and WiX tools
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-about*
+            ${{ runner.temp }}/oink-tools
+          key: server2019-tools-${{ runner.os }}-${{ needs.sync-check.outputs.rust_version }}-about0.9.2-wix5.0.2
+
+      - name: Install pinned npm and cargo-about
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --global "npm@${{ needs.sync-check.outputs.npm_version }}"
+          if ! cargo about --version 2>/dev/null | grep -q '0.9.2$'; then
+            cargo install cargo-about --version 0.9.2 --locked --features cli
+          fi
+
+      - name: Verify compatibility invariants, formatting, and packaging tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="/c/Program Files/Git/usr/bin:$PATH"
+          python tools/apply-server2019-compat.py --verify-only
+          cargo fmt --all --check
+          python -m unittest discover -s packaging/tests -p "test_windows*.py" -v
+
+      - name: Build Windows Server 2019 compatible MSI installer
+        id: build_msi
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT_ROOT="$RUNNER_TEMP/oink-packages"
+          TOOL_CACHE="$RUNNER_TEMP/oink-tools"
+          python build-support/package.py \
+            --public-version \
+            --platform windows \
+            --sequence "${{ needs.sync-check.outputs.sequence }}" \
+            --output-root "$OUT_ROOT" \
+            --tool-cache "$TOOL_CACHE"
+
+          PKG_DIR="$(python build-support/public_release.py locate --packages "$OUT_ROOT" --platform windows)"
+          echo "pkg_dir=$PKG_DIR" >> "$GITHUB_OUTPUT"
+          ls -lh "$PKG_DIR"
+
+      - name: Audit PE import tables for Windows Server 2019 (build 17763) compatibility
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pkgDir = "${{ steps.build_msi.outputs.pkg_dir }}"
+          $payloadDir = Join-Path $pkgDir 'payload'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $dev = Join-Path $vs 'Common7/Tools/VsDevCmd.bat'
+
+          $binaries = Get-ChildItem $payloadDir -Include *.exe,*.dll -File
+          if ($binaries.Count -lt 7) {
+            throw "Expected at least 7 PE images in payload, found $($binaries.Count)"
+          }
+          foreach ($file in $binaries) {
+            $imports = cmd /d /c "`"$dev`" -arch=x64 >nul && dumpbin /nologo /imports `"$($file.FullName)`""
+            if ($imports -match 'GetDpiAwarenessContextForProcess') {
+              throw "$($file.Name) statically imports GetDpiAwarenessContextForProcess (incompatible with Windows Server 2019 build 17763)!"
+            }
+            if ($imports -match '(?im)^\s*(VCRUNTIME\d+|MSVCP\d+|MSVCR\d+|CONCRT\d+)\.dll\s*$') {
+              throw "$($file.Name) depends on dynamic VC++ runtime DLLs!"
+            }
+            Write-Host "Verified Server 2019 PE imports OK: $($file.Name)"
+          }
+
+      - name: Stage release assets and publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PKG_DIR: ${{ steps.build_msi.outputs.pkg_dir }}
+          RELEASE_TAG: ${{ needs.sync-check.outputs.release_tag }}
+          VERSION: ${{ needs.sync-check.outputs.version }}
+          HEAD_SHA: ${{ needs.sync-check.outputs.head_sha }}
+          UPSTREAM_SHA: ${{ needs.sync-check.outputs.upstream_sha }}
+          CHANNEL: ${{ needs.sync-check.outputs.channel }}
+        run: |
+          set -euo pipefail
+          STAGE="$RUNNER_TEMP/release-stage"
+          mkdir -p "$STAGE"
+          cp "$PKG_DIR"/*.msi "$STAGE/"
+          cp "$PKG_DIR/release.json" "$STAGE/"
+          (cd "$STAGE" && sha256sum *.msi release.json > SHA256SUMS)
+
+          cat > "$RUNNER_TEMP/release-notes.md" <<EOF
+          ## Oink ${VERSION} — Windows Server 2019 Compatible Fork Build (\`${RELEASE_TAG}\`)
+
+          > **Unofficial Modified Fork Build:** Built from [${GITHUB_REPOSITORY}](https://github.com/${GITHUB_REPOSITORY}) (\`${HEAD_SHA}\`), synchronized with upstream [oinkvm/oink](https://github.com/oinkvm/oink) (\`${UPSTREAM_SHA}\`).
+
+          ### Windows Server 2019 (Build 17763) Notes / 安装说明
+          - Requires **Windows Server 2019 / 2022 / 2025 with Desktop Experience (x64)**, or Windows 10 1809+ / Windows 11 x64. (Server Core is unsupported.)
+          - **Prerequisite / 前置依赖：** Install [Microsoft Edge WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) **as Administrator** (machine-wide) before running the \`.msi\` installer.
+          - **Audio Sharing / 音频共享：** Start the \`Windows Audio\` (\`Audiosrv\`) service if you want audio sharing on Windows Server.
+          - **In-App Auto-Update / 在线同步更新：** Installations from this MSI check this fork's signed update feed automatically when upstream releases new versions.
+
+          ### Provenance
+          - Fork commit: \`${HEAD_SHA}\`
+          - Upstream commit: \`${UPSTREAM_SHA}\`
+          EOF
+
+          PRERELEASE_ARGS=()
+          if [[ "$CHANNEL" == "beta" ]]; then
+            PRERELEASE_ARGS+=(--prerelease)
+          fi
+
+          gh release create "$RELEASE_TAG" \
+            --target "$HEAD_SHA" \
+            --title "Oink ${VERSION} (Windows Server 2019 — ${RELEASE_TAG})" \
+            --notes-file "$RUNNER_TEMP/release-notes.md" \
+            "${PRERELEASE_ARGS[@]}" \
+            "$STAGE"/*.msi "$STAGE/release.json" "$STAGE/SHA256SUMS"
+
+      - name: Upload MSI workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: oink-${{ needs.sync-check.outputs.release_tag }}-windows-x64-msi
+          path: |
+            ${{ runner.temp }}/release-stage/*.msi
+            ${{ runner.temp }}/release-stage/release.json
+            ${{ runner.temp }}/release-stage/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Sign and publish to fork online update feed (update-feed-state)
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          WINDOWS_UPDATE_ED25519_PEM_WIN_2026_01: ${{ secrets.WINDOWS_UPDATE_ED25519_PEM_WIN_2026_01 }}
+          PKG_DIR: ${{ steps.build_msi.outputs.pkg_dir }}
+          RELEASE_TAG: ${{ needs.sync-check.outputs.release_tag }}
+          CHANNEL: ${{ needs.sync-check.outputs.channel }}
+        run: |
+          set -euo pipefail
+          export PATH="/c/Program Files/Git/usr/bin:$PATH"
+          if [[ -z "${WINDOWS_UPDATE_ED25519_PEM_WIN_2026_01:-}" ]]; then
+            echo "::warning::Secret WINDOWS_UPDATE_ED25519_PEM_WIN_2026_01 is not configured yet. GitHub Release MSI was published; add the secret in Settings -> Secrets -> Actions to activate signed in-app auto-updates."
+            exit 0
+          fi
+
+          FEED_DIR="$RUNNER_TEMP/feed-state"
+          if git ls-remote --exit-code --heads origin update-feed-state >/dev/null 2>&1; then
+            git fetch origin update-feed-state
+            git worktree add "$FEED_DIR" origin/update-feed-state
+            git -C "$FEED_DIR" checkout -B update-feed-state origin/update-feed-state
+          else
+            mkdir -p "$FEED_DIR"
+            python tools/fork_update_feed.py init --state "$FEED_DIR"
+            git -C "$FEED_DIR" init --initial-branch=update-feed-state
+            git -C "$FEED_DIR" remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          fi
+
+          # Allow brief CDN propagation before v1 HTTPS verification; fall back to local verified bytes if GitHub CDN is still warming.
+          sleep 5
+          if ! python tools/fork_update_feed.py publish \
+            --state "$FEED_DIR" \
+            --package-dir "$PKG_DIR" \
+            --tag "$RELEASE_TAG" \
+            --channel "$CHANNEL" \
+            --run-id "${{ github.run_id }}"; then
+            echo "GitHub Release CDN still propagating; signing with verified local build artifacts..."
+            python tools/fork_update_feed.py publish \
+              --state "$FEED_DIR" \
+              --package-dir "$PKG_DIR" \
+              --tag "$RELEASE_TAG" \
+              --channel "$CHANNEL" \
+              --run-id "${{ github.run_id }}" \
+              --offline-verify
+          fi
+
+          git -C "$FEED_DIR" config user.name "github-actions[bot]"
+          git -C "$FEED_DIR" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$FEED_DIR" add -A
+          if ! git -C "$FEED_DIR" diff --cached --quiet; then
+            git -C "$FEED_DIR" commit -m "chore(feed): publish ${RELEASE_TAG} to signed Windows update feed"
+            git -C "$FEED_DIR" push origin update-feed-state
+          fi

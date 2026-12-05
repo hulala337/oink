@@ -11,14 +11,17 @@
 
 Oink 是 Oink Is Not only a KVM 的缩写，是一款在多台 Windows 和 Mac 设备间建立对等共享网络的现代软件。同时使用任何设备的键盘、鼠标、触摸板操控任意邻近设备，保持统一、原生的操作手感；将多台设备的音频通过连接至一台设备的扬声器或耳机播放；支持剪贴板共享和跨设备拖拽；支持局域网设备自动发现；默认加密传输。
 
+> **修改版声明（GPL-3.0 第 7 条）：** 本仓库（[hulala337/oink](https://github.com/hulala337/oink)）是基于原项目 **[Oink](https://github.com/oinkvm/oink)** 修改的非官方分支，新增对 **Windows Server 2019（build 17763，桌面体验）** 的运行时与 MSI 安装包兼容支持，并通过 GitHub Actions 自动同步上游版本及维护本分支专属在线更新源。本分支并非官方原版发布。
+
 ## 安装
 
-从 [GitHub Releases](https://github.com/oinkvm/oink/releases) 下载安装包和对应的源码。
+从[本仓库 GitHub Releases](https://github.com/hulala337/oink/releases) 下载兼容 Windows Server 2019 的安装包（官方上游发布见 [oinkvm/oink](https://github.com/oinkvm/oink/releases)）。
 
 支持的操作系统和版本：
 
 - **Mac**：Apple 芯片（arm64），macOS 14.2 及以上；Intel（x64），macOS 14.2 及以上（未经测试）
-- **Windows**：x64，Windows 10 1809（build 17763）及以上，或 Windows 11。22H2 之前的 Windows 10 版本未经测试。Windows 10 LTSC（如 LTSC 2019 / LTSC 2021）不自带 WebView2 Runtime，请先安装 Microsoft Edge WebView2 Runtime（Evergreen）：https://developer.microsoft.com/microsoft-edge/webview2/
+- **Windows**：x64，Windows 10 1809（build 17763）及以上，或 Windows 11。Windows 10 LTSC（如 LTSC 2019 / LTSC 2021）不自带 WebView2 Runtime，请先安装 Microsoft Edge WebView2 Runtime（Evergreen）：https://developer.microsoft.com/microsoft-edge/webview2/
+- **Windows Server**：x64，Windows Server 2019（build 17763）及以上，需以**桌面体验（Desktop Experience）**方式安装（Server Core 无图形外壳，不支持）。安装前请先**以管理员身份**为所有用户安装 Microsoft Edge WebView2 Evergreen Runtime，如需使用音频共享请启用并启动 **Windows Audio（`Audiosrv`）** 服务。
 
 如果 SmartScreen 提示“Windows 已保护你的电脑”，仅在出现相应选项时点击 **更多信息 → 仍要运行**。UAC 可能显示发布者未知。
 

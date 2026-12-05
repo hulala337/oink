@@ -11,14 +11,17 @@
 
 Oink, short for "Oink Is Not only a KVM", is modern software that builds a peer-to-peer sharing network across multiple Windows and Mac computers. Use the keyboard, mouse and trackpad of any device to control any nearby device, with the same native feel everywhere; play the audio of several devices through the speakers or headphones connected to one of them; share the clipboard and drag and drop between devices; discover devices on the local network automatically; all traffic is encrypted by default.
 
+> **Modified Fork Notice (GPL-3.0 §7):** This repository ([hulala337/oink](https://github.com/hulala337/oink)) is an unofficial modified fork of **[Oink](https://github.com/oinkvm/oink)**, adding runtime & MSI installer compatibility for **Windows Server 2019 (build 17763, Desktop Experience)** and automated upstream synchronization / update feeds for this fork. It is not endorsed by or affiliated with the original Oink project.
+
 ## Install
 
-Get installers and matching source from [GitHub Releases](https://github.com/oinkvm/oink/releases).
+Get Windows Server 2019–compatible installers from [this fork's GitHub Releases](https://github.com/hulala337/oink/releases) (upstream official releases are at [oinkvm/oink](https://github.com/oinkvm/oink/releases)).
 
 Supported operating systems and versions:
 
 - **Mac:** Apple silicon (arm64), macOS 14.2+; Intel (x64), macOS 14.2+ (untested)
-- **Windows:** x64, Windows 10 version 1809 (build 17763) or later, or Windows 11. Windows 10 versions before 22H2 are untested. Windows 10 LTSC (such as LTSC 2019 / LTSC 2021) does not include the WebView2 Runtime; install the Microsoft Edge WebView2 Runtime (Evergreen) first: https://developer.microsoft.com/microsoft-edge/webview2/
+- **Windows:** x64, Windows 10 version 1809 (build 17763) or later, or Windows 11. Windows 10 LTSC (such as LTSC 2019 / LTSC 2021) does not include the WebView2 Runtime; install the Microsoft Edge WebView2 Runtime (Evergreen) first: https://developer.microsoft.com/microsoft-edge/webview2/
+- **Windows Server:** x64, Windows Server 2019 (build 17763) or later installed with **Desktop Experience** (Server Core is headless and unsupported). Install the Microsoft Edge WebView2 Evergreen Runtime **for all users** (run installer as Administrator) before running Setup, and start the **Windows Audio** (`Audiosrv`) service if you use audio sharing.
 
 If SmartScreen says "Windows protected your PC", use **More info → Run anyway** only if offered. UAC may show an unknown publisher.
 

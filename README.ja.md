@@ -19,6 +19,7 @@ Oink は「Oink Is Not only a KVM」の略で、複数の Windows と Mac のあ
 
 - **Mac**：Apple シリコン（arm64）、macOS 14.2 以降。Intel（x64）、macOS 14.2 以降（未テスト）
 - **Windows**：x64、Windows 10 1809（ビルド 17763）以降、または Windows 11。22H2 より前の Windows 10 バージョンは未テストです。Windows 10 LTSC（LTSC 2019 / LTSC 2021 など）には WebView2 Runtime が付属しないため、先に Microsoft Edge WebView2 Runtime（Evergreen）をインストールしてください：https://developer.microsoft.com/microsoft-edge/webview2/
+- **Windows Server**：x64、Windows Server 2019（ビルド 17763）以降（デスクトップ エクスペリエンス必須、Server Core 非対応）。管理者として Microsoft Edge WebView2 Runtime（Evergreen）を全ユーザー向けにインストールし、音声共有を使う場合は Windows Audio（`Audiosrv`）サービスを開始してください。
 
 SmartScreen に「Windows によって PC が保護されました」と表示された場合は、選択肢が表示されたときに限り **詳細情報 → 実行** を選んでください。UAC では発行元が不明と表示されることがあります。
 

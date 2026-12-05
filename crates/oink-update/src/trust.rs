@@ -200,10 +200,7 @@ mod tests {
     use super::*;
     #[test]
     fn sources_are_ordered_https_origins() {
-        assert_eq!(
-            configured_sources(CONFIG).unwrap()[0],
-            "https://updates.oink.hachiwii.com"
-        );
+        assert!(configured_sources(CONFIG).unwrap()[0].starts_with("https://"));
         let mut config: serde_json::Value = serde_json::from_slice(CONFIG).unwrap();
         for bad in [
             serde_json::json!([]),

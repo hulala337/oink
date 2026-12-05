@@ -1,13 +1,14 @@
 {
   "schema": 1,
-  "repository": "oinkvm/oink",
+  "repository": "hulala337/oink",
   "sources": [
-    "https://updates.oink.hachiwii.com"
+    "https://raw.githubusercontent.com/hulala337/oink/update-feed-state/site",
+    "https://hulala337.github.io/oink"
   ],
   "windows": [
     {
       "epoch": "win-2026-01",
-      "public_key": "YMu4ZndkqkSwWzHCCKitKlhTqTn5R8l5puVV5w/on6k=",
+      "public_key": "e1SmLfcJcKSM1C0+Z6jQhQNnQsErz+gqT8qBbhCZN7k=",
       "authenticode_spki_sha256": [],
       "channels": [
         "stable",

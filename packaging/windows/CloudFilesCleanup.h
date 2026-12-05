@@ -114,7 +114,9 @@ inline bool root(const std::wstring& path, Unregister unregister = unregister_ro
     // reverts hydrated ones; the handle-based pass removes the leftovers.
     HRESULT result = unregister(path.c_str());
     if (FAILED(result) && result != HRESULT_FROM_WIN32(ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT) &&
-        result != HRESULT_FROM_WIN32(ERROR_NOT_A_CLOUD_SYNC_ROOT) && result != HRESULT_FROM_WIN32(ERROR_NOT_A_CLOUD_FILE))
+        result != HRESULT_FROM_WIN32(ERROR_NOT_A_CLOUD_SYNC_ROOT) && result != HRESULT_FROM_WIN32(ERROR_NOT_A_CLOUD_FILE) &&
+        result != HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND) && result != HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND) &&
+        result != HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED))
         return failed(report, path, L"CfUnregisterSyncRoot HRESULT", static_cast<DWORD>(result));
     if (!children(path, report)) return false;
     return erase(pins.values.back()) || failed(report, path, L"FileDispositionInfoEx", GetLastError());

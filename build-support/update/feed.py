@@ -176,7 +176,7 @@ class NoRedirects(urllib.request.HTTPRedirectHandler):
 
 def trust(platform='windows'):
     config = read(ROOT / 'packaging/update-trust.json')
-    require(config['schema'] == 1 and config['repository'] == 'oinkvm/oink', 'trust_schema')
+    require(config['schema'] == 1 and bool(re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', str(config.get('repository', '')))), 'trust_schema')
     sources(config)
     if platform == 'windows':
         require(config['windows'], 'platform_state')
@@ -205,7 +205,7 @@ def sources(config):
     origins = config['sources']
     require(type(origins) is list and 1 <= len(origins) <= 8 and len(set(origins)) == len(origins) and
             all(type(o) is str and re.fullmatch(
-                r'https://[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)+', o) for o in origins),
+                r'https://[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)+(/[A-Za-z0-9_.-]+)*', o) for o in origins),
             'trust_sources')
     return origins
 
