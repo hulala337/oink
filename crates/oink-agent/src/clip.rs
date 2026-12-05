@@ -526,7 +526,7 @@ impl Task {
         }
         self.observed = count;
         if captured.snapshot.sensitivity == oink_foundation::clipboard::Sensitivity::Concealed
-            && self.settings().ignore_concealed
+            && self.shared.settings.lock().unwrap().ignore_concealed
         {
             self.fault = None;
             self.copy_report = None;

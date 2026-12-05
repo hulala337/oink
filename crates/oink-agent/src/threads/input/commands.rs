@@ -33,6 +33,7 @@ fn state_key(command: &InputCommand) -> Option<StateKey> {
         LocalFeel(_) => 6,
         LocalDisplays(_) | LocalDisplayFailure => 7,
         EdgeResistance(_) => 9,
+        AppFocusLock(_) => 20,
         PointerSample { .. } => 10,
         VolumeExit(..) => 11,
         Hotkeys(_) => 12,
@@ -91,6 +92,7 @@ impl Clone for StateCommand {
             LocalDisplays(v) => LocalDisplays(v.clone()),
             LocalDisplayFailure => LocalDisplayFailure,
             EdgeResistance(v) => EdgeResistance(v.clone()),
+            AppFocusLock(v) => AppFocusLock(*v),
             PointerSample {
                 scope,
                 application,
