@@ -19,6 +19,7 @@ env:
   CMAKE_POLICY_VERSION_MINIMUM: '3.5'
 jobs:
   platforms:
+    if: github.repository == 'oinkvm/oink' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:

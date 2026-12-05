@@ -233,6 +233,71 @@ def patch_update_verifiers(fork_trust_snapshot: Path | None) -> None:
             write_lf(test_v2, txt.replace(old_line, "self.assertEqual(feed.sources(config), config['sources'])", 1))
 
 
+def patch_ci_workflow() -> None:
+    ci = ROOT / '.github/workflows/ci.yml'
+    if not ci.is_file():
+        return
+    txt = ci.read_text(encoding='utf-8')
+    guard = "    if: github.repository == 'oinkvm/oink' || github.event_name == 'workflow_dispatch'"
+    if guard not in txt and 'jobs:\n  platforms:\n    strategy:' in txt:
+        write_lf(ci, txt.replace('jobs:\n  platforms:\n    strategy:', f'jobs:\n  platforms:\n{guard}\n    strategy:', 1))
+
+
+def patch_windows_packager_signing() -> None:
+    path = ROOT / 'packaging/windows/build.py'
+    if not path.is_file():
+        return
+    txt = path.read_text(encoding='utf-8')
+    if 'optional_sign_files' in txt:
+        return
+    helper = '''def optional_sign_files(files):
+    """Sign PE/MSI files when OINK_WINDOWS_PFX_PATH is provided (e.g. fork self-signed cert)."""
+    pfx = os.environ.get('OINK_WINDOWS_PFX_PATH', '').strip()
+    password = os.environ.get('OINK_WINDOWS_PFX_PASSWORD', '').strip()
+    if not pfx:
+        return False
+    signtool = shutil.which('signtool.exe')
+    if not signtool:
+        kits = Path(os.environ.get('ProgramFiles(x86)', r'C:\\Program Files (x86)')) / 'Windows Kits/10/bin'
+        candidates = sorted(kits.glob('10.*/x64/signtool.exe'), reverse=True)
+        if not candidates:
+            raise RuntimeError('signtool.exe not found in PATH or Windows Kits')
+        signtool = str(candidates[0])
+    targets = [str(f) for f in files]
+    base_cmd = [signtool, 'sign', '/f', pfx, '/fd', 'SHA256']
+    if password:
+        base_cmd += ['/p', password]
+    for tsa in ('http://timestamp.digicert.com', 'http://timestamp.sectigo.com'):
+        res = subprocess.run([*base_cmd, '/tr', tsa, '/td', 'SHA256', *targets], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if res.returncode == 0:
+            return True
+    subprocess.run([*base_cmd, *targets], check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    return True
+
+
+def main():'''
+    txt = txt.replace('def main():', helper, 1)
+    txt = txt.replace(
+        "    run('node', ROOT / 'build-support/check-package-licenses.mjs', payload, 'windows-x64', cwd=ROOT)\n    wix = wix_tool(a.tool_cache.resolve())",
+        "    run('node', ROOT / 'build-support/check-package-licenses.mjs', payload, 'windows-x64', cwd=ROOT)\n"
+        "    pe_targets = [payload / (b[r] + '.exe') for r in roles] + [\n"
+        "        payload / 'OinkCredentialProvider.dll', payload / 'OinkPasteMenu.dll', a.output / 'InstallerCA.dll']\n"
+        "    signed_pe = optional_sign_files(pe_targets)\n"
+        "    wix = wix_tool(a.tool_cache.resolve())",
+        1,
+    )
+    txt = txt.replace(
+        "    record['embedded_executables'] = verify_msi(a.output / 'decompiled.wxs', a.output / 'extracted', I, tables)\n"
+        "    record.update(product_code=product_code, msi_version=msi_version, signing='unsigned',",
+        "    record['embedded_executables'] = verify_msi(a.output / 'decompiled.wxs', a.output / 'extracted', I, tables)\n"
+        "    signed_msi = optional_sign_files([msi]) if signed_pe else False\n"
+        "    signing_state = 'fork-authenticode-signed' if signed_msi else 'unsigned'\n"
+        "    record.update(product_code=product_code, msi_version=msi_version, signing=signing_state,",
+        1,
+    )
+    write_lf(path, txt)
+
+
 def patch_readmes() -> None:
     en = ROOT / 'README.md'
     if en.is_file():
@@ -307,6 +372,8 @@ def main() -> None:
         patch_cloud_cleanup()
         patch_wxs()
         patch_update_verifiers(args.trust_snapshot)
+        patch_ci_workflow()
+        patch_windows_packager_signing()
         patch_readmes()
 
     verify_all()

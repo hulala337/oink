@@ -108,6 +108,31 @@ def installed_receipt(record):
             'signature': 'verify Authenticode on final installed files; signing changes file hashes'}
 
 
+def optional_sign_files(files):
+    """Sign PE/MSI files when OINK_WINDOWS_PFX_PATH is provided (e.g. fork self-signed cert)."""
+    pfx = os.environ.get('OINK_WINDOWS_PFX_PATH', '').strip()
+    password = os.environ.get('OINK_WINDOWS_PFX_PASSWORD', '').strip()
+    if not pfx:
+        return False
+    signtool = shutil.which('signtool.exe')
+    if not signtool:
+        kits = Path(os.environ.get('ProgramFiles(x86)', r'C:\Program Files (x86)')) / 'Windows Kits/10/bin'
+        candidates = sorted(kits.glob('10.*/x64/signtool.exe'), reverse=True)
+        if not candidates:
+            raise RuntimeError('signtool.exe not found in PATH or Windows Kits')
+        signtool = str(candidates[0])
+    targets = [str(f) for f in files]
+    base_cmd = [signtool, 'sign', '/f', pfx, '/fd', 'SHA256']
+    if password:
+        base_cmd += ['/p', password]
+    for tsa in ('http://timestamp.digicert.com', 'http://timestamp.sectigo.com'):
+        res = subprocess.run([*base_cmd, '/tr', tsa, '/td', 'SHA256', *targets], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if res.returncode == 0:
+            return True
+    subprocess.run([*base_cmd, *targets], check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    return True
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--binaries', type=Path, required=True)
@@ -295,6 +320,9 @@ def main():
     notices = a.output / 'notices.wxs'
     write_notices(notices, payload, notice_files)
     run('node', ROOT / 'build-support/check-package-licenses.mjs', payload, 'windows-x64', cwd=ROOT)
+    pe_targets = [payload / (b[r] + '.exe') for r in roles] + [
+        payload / 'OinkCredentialProvider.dll', payload / 'OinkPasteMenu.dll', a.output / 'InstallerCA.dll']
+    signed_pe = optional_sign_files(pe_targets)
     wix = wix_tool(a.tool_cache.resolve())
     firewall = extension(a.tool_cache.resolve(), 'Firewall', FIREWALL_SHA256)
     ui = extension(a.tool_cache.resolve(), 'UI', UI_SHA256)
@@ -317,7 +345,9 @@ def main():
     from content import verify_credential_provider_unregister
     verify_credential_provider_unregister(tables)
     record['embedded_executables'] = verify_msi(a.output / 'decompiled.wxs', a.output / 'extracted', I, tables)
-    record.update(product_code=product_code, msi_version=msi_version, signing='unsigned',
+    signed_msi = optional_sign_files([msi]) if signed_pe else False
+    signing_state = 'fork-authenticode-signed' if signed_msi else 'unsigned'
+    record.update(product_code=product_code, msi_version=msi_version, signing=signing_state,
                   artifacts=[dict(name=msi.name, size=msi.stat().st_size, sha256=hashlib.sha256(msi.read_bytes()).hexdigest())])
     (a.output / 'release.json').write_text(json.dumps(record, indent=2) + '\n')
     (a.output / 'SHA256SUMS').write_text(f'{digest(msi)}  {msi.name}\n')

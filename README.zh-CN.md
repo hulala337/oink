@@ -15,7 +15,14 @@ Oink 是 Oink Is Not only a KVM 的缩写，是一款在多台 Windows 和 Mac �
 
 ## 安装
 
-从[本仓库 GitHub Releases](https://github.com/hulala337/oink/releases) 下载兼容 Windows Server 2019 的安装包（官方上游发布见 [oinkvm/oink](https://github.com/oinkvm/oink/releases)）。
+**方式一：Windows Server 2019 一键初始化安装（推荐）**
+从[本仓库 GitHub Releases](https://github.com/hulala337/oink/releases) 下载 `Install-Oink-Server2019.ps1` 并运行（会自动提权为管理员、导入本分支代码签名证书消除未知发布者拦截、安装全机版 WebView2 运行时、开启 `Audiosrv` 音频服务、校验 SHA-256 并自动下载安装最新 `.msi`；若通过远程桌面管理服务器，可使用同目录附带的 `Keep-ConsoleSession-OnRdpDisconnect.ps1` 在断开 RDP 时保持控制台桌面激活）：
+```powershell
+powershell -ExecutionPolicy Bypass -File .\Install-Oink-Server2019.ps1
+```
+
+**方式二：手动安装**
+从[本仓库 GitHub Releases](https://github.com/hulala337/oink/releases) 下载兼容 Windows Server 2019 的 `.msi` 安装包（官方上游发布见 [oinkvm/oink](https://github.com/oinkvm/oink/releases)）。
 
 支持的操作系统和版本：
 

@@ -12,7 +12,10 @@ use windows::{
             },
             Gdi::HBRUSH,
         },
-        System::LibraryLoader::GetModuleHandleW,
+        System::{
+            LibraryLoader::GetModuleHandleW,
+            Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY, RegGetValueW},
+        },
         UI::{
             HiDpi::GetDpiForWindow,
             Input::KeyboardAndMouse::{TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent},
@@ -31,48 +34,77 @@ struct SnapState {
     pressed: Cell<bool>,
 }
 
+fn is_windows_11_or_later() -> bool {
+    let mut data = [0u16; 32];
+    let mut size = std::mem::size_of_val(&data) as u32;
+    // SAFETY: read-only 64-bit HKLM query into a stack UTF-16 buffer.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"),
+            w!("CurrentBuildNumber"),
+            RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
+            None,
+            Some(data.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    if status.is_err() {
+        return false;
+    }
+    let len = data.iter().position(|&c| c == 0).unwrap_or(data.len());
+    let text = String::from_utf16_lossy(&data[..len]);
+    text.trim().parse::<u32>().is_ok_and(|build| build >= 22000)
+}
+
 pub fn prepare(window: &WebviewWindow) -> tauri::Result<()> {
     let hwnd = HWND(window.hwnd()?.0);
     // SAFETY: live HWND on its owning UI thread.
     unsafe {
-        REGISTER.call_once(|| {
-            let class = WNDCLASSW {
-                lpfnWndProc: Some(snap_proc),
-                hInstance: GetModuleHandleW(None).unwrap().into(),
-                lpszClassName: w!("OinkMainSnapButton"),
-                hbrBackground: HBRUSH::default(),
-                ..Default::default()
-            };
-            RegisterClassW(&class);
-        });
-        // WebView2's rendering child consumes hit tests before the Tauri HWND.
-        // A nonpainting sibling over ONLY the maximize button supplies the
-        // HTMAXBUTTON required by Windows 11 Snap. WS_CLIPSIBLINGS keeps WebView2
-        // from painting over it; no layered/transparent extended style (those
-        // would pass the hit test back into WebView2). The HTML stays visible.
-        let overlay = CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
-            w!("OinkMainSnapButton"),
-            w!(""),
-            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
-            0,
-            0,
-            0,
-            0,
-            Some(hwnd),
-            None,
-            Some(GetModuleHandleW(None).map_err(native_error)?.into()),
-            None,
-        )
-        .map_err(native_error)?;
-        let state = Box::into_raw(Box::new(SnapState {
-            window: window.clone(),
-            hovered: Cell::new(false),
-            pressed: Cell::new(false),
-        }));
-        SetWindowLongPtrW(overlay, GWLP_USERDATA, state as isize);
+        // Windows 11 Snap Layouts require an HTMAXBUTTON sibling over the HTML
+        // maximize button. Windows 10 / Server 2019 (< build 22000) have no Snap
+        // flyout, and a WS_CLIPSIBLINGS child with NULL background can clip
+        // WebView2's maximize button on pre-Win11 DWM; let HTML handle it directly.
+        let overlay = if is_windows_11_or_later() {
+            REGISTER.call_once(|| {
+                let class = WNDCLASSW {
+                    lpfnWndProc: Some(snap_proc),
+                    hInstance: GetModuleHandleW(None).unwrap().into(),
+                    lpszClassName: w!("OinkMainSnapButton"),
+                    hbrBackground: HBRUSH::default(),
+                    ..Default::default()
+                };
+                RegisterClassW(&class);
+            });
+            let child = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("OinkMainSnapButton"),
+                w!(""),
+                WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+                0,
+                0,
+                0,
+                0,
+                Some(hwnd),
+                None,
+                Some(GetModuleHandleW(None).map_err(native_error)?.into()),
+                None,
+            )
+            .map_err(native_error)?;
+            let state = Box::into_raw(Box::new(SnapState {
+                window: window.clone(),
+                hovered: Cell::new(false),
+                pressed: Cell::new(false),
+            }));
+            SetWindowLongPtrW(child, GWLP_USERDATA, state as isize);
+            child
+        } else {
+            HWND::default()
+        };
         if !SetWindowSubclass(hwnd, Some(parent_proc), SUBCLASS, overlay.0 as usize).as_bool() {
-            let _ = DestroyWindow(overlay);
+            if !overlay.0.is_null() {
+                let _ = DestroyWindow(overlay);
+            }
             return Err(native_error(windows::core::Error::from_thread()));
         }
         remove_native_chrome(hwnd);
@@ -126,6 +158,9 @@ unsafe fn remove_native_chrome(hwnd: HWND) {
 }
 
 unsafe fn position_overlay(parent: HWND, overlay: HWND) {
+    if overlay.0.is_null() {
+        return;
+    }
     // SAFETY: both windows belong to this UI thread. CSS uses 46px buttons and
     // a 48px toolbar; the floating shadow gutter is 24px, zero when maximized.
     unsafe {
