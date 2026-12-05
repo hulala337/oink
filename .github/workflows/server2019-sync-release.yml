@@ -196,7 +196,6 @@ jobs:
       CARGO_BUILD_JOBS: '4'
       DOTNET_ROLL_FORWARD: LatestMajor
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
-      OINK_PACKAGE_SCCACHE_DIR: ${{ runner.temp }}/sccache-pkg
       OINK_PACKAGE_SCCACHE_SIZE: '10G'
       OINK_PACKAGE_SCCACHE_PORT: '4227'
     steps:
@@ -278,6 +277,8 @@ jobs:
           set -euo pipefail
           OUT_ROOT="$RUNNER_TEMP/oink-packages"
           TOOL_CACHE="$RUNNER_TEMP/oink-tools"
+          export OINK_PACKAGE_SCCACHE_DIR="$RUNNER_TEMP/sccache-pkg"
+          mkdir -p "$OINK_PACKAGE_SCCACHE_DIR"
           PFX_FILE="$RUNNER_TEMP/fork-codesign.pfx"
           cleanup() {
             rm -f "$PFX_FILE"
@@ -309,9 +310,11 @@ jobs:
       - name: Audit PE import tables and signatures for Windows Server 2019 compatibility
         shell: pwsh
         env:
-          EXPECT_SIGNED: ${{ secrets.WINDOWS_CODESIGN_PFX_BASE64 != '' && 'true' || 'false' }}
+          HAS_PFX_SECRET: ${{ secrets.WINDOWS_CODESIGN_PFX_BASE64 }}
         run: |
           $ErrorActionPreference = 'Stop'
+          $expectSigned = -not [string]::IsNullOrWhiteSpace($env:HAS_PFX_SECRET)
+          Remove-Item Env:HAS_PFX_SECRET -ErrorAction SilentlyContinue
           $pkgDir = "${{ steps.build_msi.outputs.pkg_dir }}"
           $payloadDir = Join-Path $pkgDir 'payload'
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
@@ -330,7 +333,7 @@ jobs:
             if ($imports -match '(?im)^\s*(VCRUNTIME\d+|MSVCP\d+|MSVCR\d+|CONCRT\d+)\.dll\s*$') {
               throw "$($file.Name) depends on dynamic VC++ runtime DLLs!"
             }
-            if ($env:EXPECT_SIGNED -eq 'true') {
+            if ($expectSigned) {
               $sig = Get-AuthenticodeSignature -LiteralPath $file.FullName
               if (-not $sig.SignerCertificate) {
                 throw "$($file.Name) is missing expected Authenticode signature!"
@@ -338,7 +341,7 @@ jobs:
             }
             Write-Host "Verified Server 2019 PE imports & signature OK: $($file.Name)"
           }
-          if ($env:EXPECT_SIGNED -eq 'true') {
+          if ($expectSigned) {
             $msiFile = Get-ChildItem -LiteralPath $pkgDir -Filter '*.msi' | Select-Object -First 1
             $msiSig = Get-AuthenticodeSignature -LiteralPath $msiFile.FullName
             if (-not $msiSig.SignerCertificate) {
